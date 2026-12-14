@@ -48,6 +48,7 @@ class HalStorage {
   // Read the whole file at `path` into `out`. Fails (without allocating) on
   // missing, directory, empty, above-`cap`, or short-read files.
   bool ready() const;
+  std::vector<String> listFiles(const char* path = "/", int maxFiles = 200);
   bool readFileToString(const char* moduleName, const std::string& path, size_t cap, std::string& out);
   // Write a string to `path` on the SD card. Overwrites existing file.
   // Returns true on success.
