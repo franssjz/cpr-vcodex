@@ -582,6 +582,8 @@ void setupDisplayAndFonts(bool seamless = false, bool loadReaderResources = true
   LOG_DBG("MAIN", "Fonts setup");
 }
 
+  constexpr unsigned long WAKE_HOLD_MS = 400; // upstream src/util/PowerButtonInput.h:7 (PowerButtonInput::LONG_PRESS_MS)
+
 void setup() {
   BoardConfig::holdPowerRails();
 
@@ -629,7 +631,7 @@ void setup() {
   // boot — but defer the sleep-or-boot decision until SETTINGS is loaded below:
   // click-to-wake is a setting, and an X4 battery power-off cuts all power, so
   // only SD state survives to the next boot.
-  const bool wakeHoldVerified = wakeupReason != HalGPIO::WakeupReason::PowerButton || gpio.verifyPowerButtonWakeup();
+  const bool wakeHoldVerified = wakeupReason != HalGPIO::WakeupReason::PowerButton || gpio.verifyPowerButtonWakeup(WAKE_HOLD_MS);
 
   // X4 Pro and X4 Classic both map BTN_UP to GPIO0 — an ESP32-S3 boot strap — so
   // gate recovery on the non-strap Down key (GPIO7) to avoid a stuck-in-recovery loop.
