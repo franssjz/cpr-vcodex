@@ -5,7 +5,10 @@
 #include <Logging.h>
 
 #include <algorithm>
+#include <climits>
 #include <cstring>
+#include <memory>
+#include <new>
 
 struct ZipInflateCtx {
   HalFile* file = nullptr;
@@ -17,6 +20,65 @@ struct ZipInflateCtx {
 namespace {
 constexpr uint16_t ZIP_METHOD_STORED = 0;
 constexpr uint16_t ZIP_METHOD_DEFLATED = 8;
+// Central directory header excluding the filename, extra field, and comment.
+constexpr size_t CENTRAL_HEADER_BYTES = 46;
+constexpr uint32_t CENTRAL_HEADER_SIGNATURE = 0x02014b50;
+
+uint16_t readLe16(const uint8_t* bytes) {
+  uint16_t value;
+  // memcpy to avoid unaligned access issues
+  memcpy(&value, bytes, sizeof(value));
+  return value;
+}
+
+uint32_t readLe32(const uint8_t* bytes) {
+  uint32_t value;
+  memcpy(&value, bytes, sizeof(value));
+  return value;
+}
+
+// Short-lived cursor. Align SD reads to sectors and bypass buffering if the
+// optional allocation fails. Each scan starts with an absolute seek.
+class CentralDirCursor {
+  static constexpr size_t capacity = 2048;
+  HalFile& source;
+  std::unique_ptr<uint8_t[]> buffer{new (std::nothrow) uint8_t[capacity]};
+  uint32_t pos = 0;
+  uint32_t base = 0;
+  size_t valid = 0;
+
+ public:
+  explicit CentralDirCursor(HalFile& source) : source(source) {}
+  bool seek(uint32_t offset) {
+    pos = offset;
+    return buffer || source.seek(pos);
+  }
+  bool seekCur(uint32_t bytes) { return bytes <= UINT32_MAX - pos && seek(pos + bytes); }
+  int read(void* output, size_t count) {
+    if (count > UINT32_MAX - pos) return -1;
+    if (!buffer) {
+      const int got = source.read(static_cast<uint8_t*>(output), count);
+      if (got > 0) pos += got;
+      return got;
+    }
+    size_t done = 0;
+    while (done < count) {
+      if (pos < base || pos - base >= valid) {
+        base = pos & ~uint32_t{511};
+        valid = 0;
+        if (!source.seek(base)) break;
+        const int got = source.read(buffer.get(), capacity);
+        if (got <= 0 || static_cast<size_t>(got) <= pos - base) break;
+        valid = static_cast<size_t>(got);
+      }
+      const size_t n = std::min<size_t>(count - done, valid - (pos - base));
+      memcpy(static_cast<uint8_t*>(output) + done, buffer.get() + (pos - base), n);
+      pos += n;
+      done += n;
+    }
+    return static_cast<int>(done);
+  }
+};
 
 // RAII zip: opens the zip if not already open, closes on destruction only if
 // it performed the open.  Removes the wasOpen/close boilerplate from every method.
@@ -68,42 +130,34 @@ bool ZipFile::loadAllFileStatSlims() {
 
   if (!loadZipDetails()) return false;
 
-  file.seek(zipDetails.centralDirOffset);
-
-  uint32_t sig;
+  CentralDirCursor cursor(file);
+  if (!cursor.seek(zipDetails.centralDirOffset)) return false;
+  uint8_t header[CENTRAL_HEADER_BYTES];
   char itemName[256];
   fileStatSlimCache.clear();
   fileStatSlimCache.reserve(zipDetails.totalEntries);
-
-  while (file.available()) {
-    file.read(&sig, 4);
-    if (sig != 0x02014b50) break;  // End of list
-
-    FileStatSlim fileStat = {};
-
-    file.seekCur(6);
-    file.read(&fileStat.method, 2);
-    file.seekCur(8);
-    file.read(&fileStat.compressedSize, 4);
-    file.read(&fileStat.uncompressedSize, 4);
-    uint16_t nameLen, m, k;
-    file.read(&nameLen, 2);
-    file.read(&m, 2);
-    file.read(&k, 2);
-    file.seekCur(8);
-    file.read(&fileStat.localHeaderOffset, 4);
-
-    if (nameLen < sizeof(itemName)) {
-      file.read(itemName, nameLen);
-      itemName[nameLen] = '\0';
-      fileStatSlimCache.emplace(itemName, fileStat);
-    } else {
-      // Skip over oversized entry names to avoid writing past fixed buffer.
-      file.seekCur(nameLen);
+  for (uint16_t entry = 0; entry < zipDetails.totalEntries; ++entry) {
+    if (cursor.read(header, sizeof(header)) != sizeof(header) || readLe32(header) != CENTRAL_HEADER_SIGNATURE) {
+      fileStatSlimCache.clear();
+      return false;
     }
-
-    // Skip the rest of this entry (extra field + comment)
-    file.seekCur(m + k);
+    const auto nameLen = readLe16(header + 28);
+    uint32_t skip = readLe16(header + 30) + readLe16(header + 32);
+    if (nameLen < sizeof(itemName)) {
+      if (cursor.read(itemName, nameLen) != nameLen) {
+        fileStatSlimCache.clear();
+        return false;
+      }
+      itemName[nameLen] = 0;
+      fileStatSlimCache.emplace(itemName, FileStatSlim{readLe16(header + 10), readLe32(header + 20),
+                                                       readLe32(header + 24), readLe32(header + 42)});
+    } else {
+      skip += nameLen;
+    }
+    if (!cursor.seekCur(skip)) {
+      fileStatSlimCache.clear();
+      return false;
+    }
   }
 
   // Set cursor to start of central directory for sequential access
@@ -123,74 +177,80 @@ bool ZipFile::loadFileStatSlim(const char* filename, FileStatSlim* fileStat) {
     return false;
   }
 
+  if (lastLookupValid && lastLookupName == filename) {
+    *fileStat = lastLookup;
+    return true;
+  }
+
   const ScopedOpenClose zip{*this};
   if (!zip) return false;
 
   if (!loadZipDetails()) return false;
 
   // Phase 1: Try scanning from cursor position first
-  uint32_t startPos = lastCentralDirPosValid ? lastCentralDirPos : zipDetails.centralDirOffset;
+  const uint32_t startPos = lastCentralDirPosValid ? lastCentralDirPos : zipDetails.centralDirOffset;
+  uint32_t entryStart = startPos;
   bool wrapped = false;
-  bool found = false;
+  CentralDirCursor cursor(file);
+  if (!cursor.seek(entryStart)) return false;
 
-  file.seek(startPos);
-
-  uint32_t sig;
+  const size_t targetLen = strlen(filename);
+  uint8_t header[CENTRAL_HEADER_BYTES];
   char itemName[256];
 
   while (true) {
-    uint32_t entryStart = file.position();
+    // stop if we've wrapped and reached our start position
+    if (wrapped && entryStart >= startPos) break;
 
-    if (file.read(&sig, 4) != 4 || sig != 0x02014b50) {
+    if (cursor.read(header, sizeof(header)) != static_cast<int>(sizeof(header)) ||
+        readLe32(header) != CENTRAL_HEADER_SIGNATURE) {
       // End of central directory
-      if (!wrapped && lastCentralDirPosValid && startPos != zipDetails.centralDirOffset) {
+      if (!wrapped && startPos != zipDetails.centralDirOffset) {
         // Wrap around to beginning
-        file.seek(zipDetails.centralDirOffset);
+        entryStart = zipDetails.centralDirOffset;
+        if (!cursor.seek(entryStart)) return false;
         wrapped = true;
         continue;
       }
       break;
     }
 
-    // If we've wrapped and reached our start position, stop
-    if (wrapped && entryStart >= startPos) {
-      break;
-    }
+    const uint16_t nameLen = readLe16(header + 28);
+    const uint16_t extraLen = readLe16(header + 30);
+    const uint16_t commentLen = readLe16(header + 32);
+    // skip name, extra field + comment
+    const uint32_t step = sizeof(header) + nameLen + extraLen + commentLen;
+    if (entryStart > UINT32_MAX - step) return false;
+    const uint32_t nextEntry = entryStart + step;
 
-    file.seekCur(6);
-    file.read(&fileStat->method, 2);
-    file.seekCur(8);
-    file.read(&fileStat->compressedSize, 4);
-    file.read(&fileStat->uncompressedSize, 4);
-    uint16_t nameLen, m, k;
-    file.read(&nameLen, 2);
-    file.read(&m, 2);
-    file.read(&k, 2);
-    file.seekCur(8);
-    file.read(&fileStat->localHeaderOffset, 4);
-
-    if (nameLen < 256) {
-      file.read(itemName, nameLen);
-      itemName[nameLen] = '\0';
-
-      if (strcmp(itemName, filename) == 0) {
-        // Found it! Update cursor to next entry
-        file.seekCur(m + k);
-        lastCentralDirPos = file.position();
-        lastCentralDirPosValid = true;
-        found = true;
+    // Skip names that are too long or cannot match by length
+    if (nameLen == targetLen && nameLen < sizeof(itemName)) {
+      const int nameRead = cursor.read(itemName, nameLen);
+      if (nameRead != static_cast<int>(nameLen)) {
+        LOG_ERR("ZIP", "Failed to read entry name for %s: expected %u bytes, got %d", filename,
+                static_cast<unsigned int>(nameLen), nameRead);
         break;
       }
-    } else {
-      // Name too long, skip it
-      file.seekCur(nameLen);
+      if (memcmp(itemName, filename, nameLen) == 0) {
+        // Found it! Update cursor to next entry
+        fileStat->method = readLe16(header + 10);
+        fileStat->compressedSize = readLe32(header + 20);
+        fileStat->uncompressedSize = readLe32(header + 24);
+        fileStat->localHeaderOffset = readLe32(header + 42);
+        lastCentralDirPos = nextEntry;
+        lastCentralDirPosValid = true;
+        lastLookupName.assign(filename, nameLen);
+        lastLookup = *fileStat;
+        lastLookupValid = true;
+        return true;
+      }
     }
 
-    // Skip extra field + comment
-    file.seekCur(m + k);
+    entryStart = nextEntry;
+    if (!cursor.seek(entryStart)) return false;
   }
 
-  return found;
+  return false;
 }
 
 long ZipFile::getDataOffset(const FileStatSlim& fileStat) {
@@ -202,7 +262,7 @@ long ZipFile::getDataOffset(const FileStatSlim& fileStat) {
   uint8_t pLocalHeader[localHeaderSize];
   const uint64_t fileOffset = fileStat.localHeaderOffset;
 
-  file.seek(fileOffset);
+  if (!file.seek(fileOffset)) return -1;
   const size_t read = file.read(pLocalHeader, localHeaderSize);
 
   if (read != localHeaderSize) {
@@ -218,7 +278,11 @@ long ZipFile::getDataOffset(const FileStatSlim& fileStat) {
 
   const uint16_t filenameLength = pLocalHeader[26] + (pLocalHeader[27] << 8);
   const uint16_t extraOffset = pLocalHeader[28] + (pLocalHeader[29] << 8);
-  return fileOffset + localHeaderSize + filenameLength + extraOffset;
+  const uint64_t dataStart = fileOffset + localHeaderSize + filenameLength + extraOffset;
+  if (dataStart > LONG_MAX || dataStart + fileStat.compressedSize > file.size() ||
+      (fileStat.method == ZIP_METHOD_STORED && fileStat.compressedSize != fileStat.uncompressedSize))
+    return -1;
+  return static_cast<long>(dataStart);
 }
 
 bool ZipFile::loadZipDetails() {
@@ -244,14 +308,16 @@ bool ZipFile::loadZipDetails() {
     return false;
   }
 
-  file.seek(fileSize - scanRange);
-  file.read(buffer, scanRange);
+  if (!file.seek(fileSize - scanRange) || file.read(buffer, scanRange) != scanRange) {
+    free(buffer);
+    return false;
+  }
 
   // Scan backwards for the signature
   int foundOffset = -1;
   for (int i = scanRange - 22; i >= 0; i--) {
     constexpr uint32_t signature = 0x06054b50;
-    if (*reinterpret_cast<uint32_t*>(&buffer[i]) == signature) {
+    if (readLe32(buffer + i) == signature && readLe16(buffer + i + 20) <= scanRange - i - 22) {
       foundOffset = i;
       break;
     }
@@ -267,12 +333,14 @@ bool ZipFile::loadZipDetails() {
   // Relative positions within EOCD:
   // Offset 10: Total number of entries (2 bytes)
   // Offset 16: Offset of start of central directory with respect to the starting disk number (4 bytes)
-  zipDetails.totalEntries = *reinterpret_cast<uint16_t*>(&buffer[foundOffset + 10]);
-  zipDetails.centralDirOffset = *reinterpret_cast<uint32_t*>(&buffer[foundOffset + 16]);
-  zipDetails.isSet = true;
-
+  zipDetails.totalEntries = readLe16(buffer + foundOffset + 10);
+  zipDetails.centralDirOffset = readLe32(buffer + foundOffset + 16);
+  const uint32_t directoryBytes = readLe32(buffer + foundOffset + 12);
   free(buffer);
-  return true;
+  const auto end = fileSize - scanRange + foundOffset;
+  zipDetails.isSet = zipDetails.centralDirOffset <= end && directoryBytes <= end - zipDetails.centralDirOffset &&
+                     zipDetails.totalEntries <= directoryBytes / CENTRAL_HEADER_BYTES;
+  return zipDetails.isSet;
 }
 
 bool ZipFile::open() {
@@ -289,6 +357,9 @@ bool ZipFile::close() {
   }
   lastCentralDirPos = 0;
   lastCentralDirPosValid = false;
+  // The archive may change before the next open.
+  zipDetails.isSet = false;
+  lastLookupValid = false;
   return true;
 }
 
@@ -312,36 +383,19 @@ int ZipFile::fillUncompressedSizes(std::deque<SizeTarget>& targets, std::deque<u
 
   if (!loadZipDetails()) return 0;
 
-  file.seek(zipDetails.centralDirOffset);
-
+  CentralDirCursor cursor(file);
+  if (!cursor.seek(zipDetails.centralDirOffset)) return 0;
   int matched = 0;
   const int targetCount = static_cast<int>(targets.size());
-  uint32_t sig;
+  uint8_t header[CENTRAL_HEADER_BYTES];
   char itemName[256];
-
-  while (file.available()) {
-    file.read(&sig, 4);
-    if (sig != 0x02014b50) break;
-
-    file.seekCur(6);
-    uint16_t method;
-    file.read(&method, 2);
-    file.seekCur(8);
-    uint32_t compressedSize, uncompressedSize;
-    file.read(&compressedSize, 4);
-    file.read(&uncompressedSize, 4);
-    uint16_t nameLen, m, k;
-    file.read(&nameLen, 2);
-    file.read(&m, 2);
-    file.read(&k, 2);
-    file.seekCur(8);
-    uint32_t localHeaderOffset;
-    file.read(&localHeaderOffset, 4);
-
-    if (nameLen < 256) {
-      file.read(itemName, nameLen);
-      itemName[nameLen] = '\0';
-
+  for (uint16_t entry = 0; entry < zipDetails.totalEntries; ++entry) {
+    if (cursor.read(header, sizeof(header)) != sizeof(header) || readLe32(header) != CENTRAL_HEADER_SIGNATURE) break;
+    const auto uncompressedSize = readLe32(header + 24);
+    const auto nameLen = readLe16(header + 28);
+    const auto skip = readLe16(header + 30) + readLe16(header + 32);
+    if (nameLen < sizeof(itemName)) {
+      if (cursor.read(itemName, nameLen) != nameLen) break;
       uint64_t hash = fnvHash64(itemName, nameLen);
       SizeTarget key = {hash, nameLen, 0};
 
@@ -361,10 +415,9 @@ int ZipFile::fillUncompressedSizes(std::deque<SizeTarget>& targets, std::deque<u
         break;
       }
     } else {
-      file.seekCur(nameLen);
+      if (!cursor.seekCur(nameLen)) break;
     }
-
-    file.seekCur(m + k);
+    if (skip && !cursor.seekCur(skip)) break;
   }
 
   return matched;
@@ -380,11 +433,12 @@ uint8_t* ZipFile::readFileToMemory(const char* filename, size_t* size, const boo
   const long fileOffset = getDataOffset(fileStat);
   if (fileOffset < 0) return nullptr;
 
-  file.seek(fileOffset);
+  if (!file.seek(fileOffset)) return nullptr;
 
   const auto deflatedDataSize = fileStat.compressedSize;
   const auto inflatedDataSize = fileStat.uncompressedSize;
-  const auto dataSize = trailingNullByte ? inflatedDataSize + 1 : inflatedDataSize;
+  if (trailingNullByte && inflatedDataSize == UINT32_MAX) return nullptr;
+  const size_t dataSize = static_cast<size_t>(inflatedDataSize) + (trailingNullByte ? 1u : 0u);
   const auto data = static_cast<uint8_t*>(malloc(dataSize));
   if (data == nullptr) {
     LOG_ERR("ZIP", "Failed to allocate memory for output buffer (%zu bytes)", dataSize);
@@ -457,7 +511,7 @@ bool ZipFile::readFileToStream(const char* filename, Print& out, const size_t ch
   const long fileOffset = getDataOffset(fileStat);
   if (fileOffset < 0) return false;
 
-  file.seek(fileOffset);
+  if (!chunkSize || !file.seek(fileOffset)) return false;
   const auto deflatedDataSize = fileStat.compressedSize;
   const auto inflatedDataSize = fileStat.uncompressedSize;
 
@@ -471,14 +525,14 @@ bool ZipFile::readFileToStream(const char* filename, Print& out, const size_t ch
 
     size_t remaining = inflatedDataSize;
     while (remaining > 0) {
-      const size_t dataRead = file.read(buffer, remaining < chunkSize ? remaining : chunkSize);
-      if (dataRead == 0) {
+      const int dataRead = file.read(buffer, std::min(remaining, chunkSize));
+      if (dataRead <= 0) {
         LOG_ERR("ZIP", "Could not read more bytes");
         free(buffer);
         return false;
       }
 
-      if (out.write(buffer, dataRead) != dataRead) {
+      if (out.write(buffer, dataRead) != static_cast<size_t>(dataRead)) {
         free(buffer);
         if (allowEarlyStop) return true;  // sink has what it needs
         LOG_ERR("ZIP", "Failed to write all output bytes to stream");

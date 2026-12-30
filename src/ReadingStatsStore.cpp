@@ -5,6 +5,7 @@
 #include <HalStorage.h>
 #include <JsonSettingsIO.h>
 #include <Logging.h>
+#include <OwnedFileSwap.h>
 #include <esp_heap_caps.h>
 
 #include <algorithm>
@@ -111,7 +112,8 @@ bool copyFileViaTemp(const char* moduleName, const char* sourcePath, const char*
     return false;
   }
 
-  char buffer[512];
+  const auto expected = source.fileSize64();
+  char buffer[256];
   bool ok = true;
   while (true) {
     const int readBytes = source.read(buffer, sizeof(buffer));
@@ -129,26 +131,11 @@ bool copyFileViaTemp(const char* moduleName, const char* sourcePath, const char*
     }
   }
 
-  target.flush();
-  target.close();
+  const bool closed = target.close();
   source.close();
-
-  if (!ok) {
-    Storage.remove(tempPath.c_str());
-    return false;
-  }
-
-  if (Storage.exists(targetPath) && !Storage.remove(targetPath)) {
-    Storage.remove(tempPath.c_str());
-    return false;
-  }
-
-  if (!Storage.rename(tempPath.c_str(), targetPath)) {
-    Storage.remove(tempPath.c_str());
-    return false;
-  }
-
-  return true;
+  if (ok && closed && OwnedFileSwap::promote(moduleName, tempPath, targetPath, expected)) return true;
+  Storage.remove(tempPath.c_str());
+  return false;
 }
 
 std::string formatBackupDateFromDayOrdinal(const uint32_t dayOrdinal) {
@@ -522,6 +509,7 @@ void ReadingStatsStore::mergeBookInto(ReadingBookStats& primary, const ReadingBo
 
   primary.totalReadingMs += duplicate.totalReadingMs;
   primary.sessions += duplicate.sessions;
+  primary.pace.merge(duplicate.pace);
   primary.lastSessionMs = std::max(primary.lastSessionMs, duplicate.lastSessionMs);
   if (primary.firstReadAt == 0 || (duplicate.firstReadAt != 0 && duplicate.firstReadAt < primary.firstReadAt)) {
     primary.firstReadAt = duplicate.firstReadAt;
@@ -1251,6 +1239,27 @@ void ReadingStatsStore::noteActivity() {
   }
 }
 
+// Include elapsed time since the last heartbeat without writing statistics on a redraw.
+uint64_t ReadingStatsStore::sessionReadingMs() const {
+  if (!activeSession.active || activeSession.paused) return activeSession.accumulatedMs;
+  const unsigned long elapsedMs = millis() - activeSession.lastInteractionMs;
+  return activeSession.accumulatedMs + std::min(elapsedMs, MAX_READING_GAP_MS);
+}
+
+void ReadingStatsStore::recordPagePace(uint32_t words, uint32_t seconds) {
+  if (!activeSession.active || activeSession.paused || activeSession.bookIndex >= books.size() ||
+      !activeSession.pace.eligible(words, seconds))
+    return;
+  activeSession.pace.record(words, seconds);
+  books[activeSession.bookIndex].pace.record(words, seconds);
+  markDirty();
+}
+
+BookReadingSpeed ReadingStatsStore::activePace(bool sessionOnly) const {
+  if (!activeSession.active || activeSession.bookIndex >= books.size()) return {};
+  return sessionOnly ? activeSession.pace : books[activeSession.bookIndex].pace;
+}
+
 void ReadingStatsStore::tickActiveSession() {
   if (!activeSession.active || activeSession.bookIndex >= books.size()) {
     return;
@@ -1647,6 +1656,8 @@ void ReadingStatsStore::reset() {
   persistenceSuspended = false;
   skippedSaveLogged = false;
   internalBackupPrepared = true;
+  const std::string backupPrevious = std::string(READING_STATS_BACKUP_FILE_JSON) + ".prev";
+  if (Storage.exists(backupPrevious.c_str())) Storage.remove(backupPrevious.c_str());
   const std::string backupTempPath = std::string(READING_STATS_BACKUP_FILE_JSON) + ".tmp";
   if (Storage.exists(READING_STATS_BACKUP_FILE_JSON)) {
     Storage.remove(READING_STATS_BACKUP_FILE_JSON);
@@ -1762,6 +1773,11 @@ bool ReadingStatsStore::saveToFile() const {
 }
 
 bool ReadingStatsStore::loadFromFile() {
+  if (!OwnedFileSwap::recover(READING_STATS_BACKUP_FILE_JSON)) LOG_ERR("RST", "Backup recovery pending");
+  if (!OwnedFileSwap::recover(READING_STATS_FILE_JSON)) {
+    markLoadSkippedForRecovery();
+    return false;
+  }
   const std::string tempPath = std::string(READING_STATS_FILE_JSON) + ".tmp";
   if (!Storage.exists(READING_STATS_FILE_JSON) && Storage.exists(tempPath.c_str())) {
     if (Storage.rename(tempPath.c_str(), READING_STATS_FILE_JSON)) {

@@ -4,6 +4,7 @@
 #include <JsonSettingsIO.h>
 #include <Logging.h>
 #include <ObfuscationUtils.h>
+#include <OwnedFileSwap.h>
 #include <Serialization.h>
 
 #include <algorithm>
@@ -47,6 +48,7 @@ bool WifiCredentialStore::saveToFileUnlocked() const {
 
 bool WifiCredentialStore::loadFromFile() {
   std::lock_guard<std::mutex> lock(persistenceMutex);
+  if (!OwnedFileSwap::recover(WIFI_FILE_JSON)) return false;
   const std::string tempPath = std::string(WIFI_FILE_JSON) + ".tmp";
   if (!Storage.exists(WIFI_FILE_JSON) && Storage.exists(tempPath.c_str())) {
     if (Storage.rename(tempPath.c_str(), WIFI_FILE_JSON)) {

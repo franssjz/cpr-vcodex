@@ -1,5 +1,6 @@
 #include "HalClock.h"
 
+#include <BoardConfig.h>
 #include <Logging.h>
 #include <WiFi.h>
 #include <esp_sntp.h>
@@ -104,6 +105,11 @@ bool isValidUtcTm(const struct tm& utc) {
 }  // namespace
 
 void HalClock::begin() {
+  (void)time(nullptr);  // Allocate the system clock locks before the first chapter build.
+  if (BoardConfig::ACTIVE.sensors.rtcAddr == 0) {
+    _available = false;
+    return;
+  }
   _available = _sdkRtc.begin();
   LOG_INF("CLK", _available ? "RTC found" : "RTC not found");
   if (!_available) {

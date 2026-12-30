@@ -194,6 +194,33 @@ void expectPageBitmaps(SdCardFont& font, uint32_t first, uint32_t count) {
 }
 }  // namespace
 
+TEST(SdCardFontTest, FullWidthRecordsKeepTheirOverflowAndResidentBitmaps) {
+  makeFont();
+  constexpr size_t glyphOffset = 64 + 24;
+  put16(glyphOffset + 4, static_cast<uint16_t>(-160));
+  put16(glyphOffset + 6, 180);
+  sdFontTestFile.back() = 0xA5;  // Last byte of FIRST's bitmap, at file-relative bitmap offset 65536.
+  SdCardFont font;
+  ASSERT_TRUE(font.load("fixture"));
+  EpdGlyph scratch;
+  const auto* cold = font.getEpdFont()->getGlyph(FIRST, scratch);
+  ASSERT_NE(cold, nullptr);
+  EXPECT_EQ(cold->left, -160);
+  EXPECT_EQ(cold->top, 180);
+  EXPECT_EQ(cold->dataOffset, 65536U);
+  ASSERT_TRUE(font.isOverflowGlyph(cold));
+  const auto* bitmap = font.getOverflowBitmap(cold);
+  ASSERT_NE(bitmap, nullptr);
+  EXPECT_EQ(bitmap[BITMAP_BYTES - 1], 0xA5);
+  ASSERT_EQ(0, font.prewarm(page(FIRST, 1).c_str(), 1));
+  const auto* resident = font.getEpdFont()->getGlyph(FIRST, scratch);
+  ASSERT_NE(resident, nullptr);
+  EXPECT_EQ(resident, font.getEpdFont()->data->glyph);
+  EXPECT_EQ(resident->left, -160);
+  EXPECT_EQ(resident->top, 180);
+  EXPECT_EQ(font.getEpdFont()->data->bitmap[resident->dataOffset + BITMAP_BYTES - 1], 0xA5);
+}
+
 TEST(SdCardFontTest, CompletePagesReplaceEarlierGlyphs) {
   makeFont();
   SdCardFont font;
@@ -394,6 +421,26 @@ TEST(SdCardFontTest, RedrawingAPrewarmedPageReadsNothing) {
   }
 }
 
+TEST(SdCardFontTest, ReleasedLayoutCachesRewarmWithoutChangingFontMetrics) {
+  makeKerningFont(0, 2, 2, true);
+  SdCardFont font;
+  ASSERT_TRUE(font.load("fixture"));
+  const EpdFont* epd = font.getEpdFont();
+  for (int chapter = 0; chapter < 3; ++chapter) {
+    ASSERT_EQ(0, font.buildAdvanceTable("ABCDEF", 1));
+    ASSERT_EQ(0, font.prewarm("ABCDEF", 1, false, true, false));
+    EXPECT_EQ(32 << 4, font.getAdvance('A', 0));
+    EXPECT_EQ(-3, epd->getKerning('A', 'B'));
+    EXPECT_EQ(static_cast<uint32_t>('A'), epd->getLigature('E', 'F'));
+    ASSERT_NE(nullptr, epd->data->bitmap);
+
+    font.releaseResidentCaches();
+    EXPECT_FALSE(font.hasAdvanceTable());
+    EXPECT_TRUE(epd->hasCodepoint('A'));
+    EXPECT_EQ(epd, font.getEpdFont());
+  }
+}
+
 TEST(SdCardFontTest, LaterPagesReadOnlyTheKernClassBlocksTheyUse) {
   makeKerningFont(300);  // five 64-entry blocks per class table
   SdCardFont font;
@@ -466,4 +513,46 @@ TEST(SdCardFontTest, AnEmptyOrFailedAdvanceBuildLeavesNoTable) {
   EXPECT_FALSE(font.hasAdvanceTable());
   ASSERT_EQ(0, font.buildAdvanceTable(page(FIRST, 10).c_str(), 1));
   EXPECT_TRUE(font.hasAdvanceTable());
+}
+
+TEST(SdCardFontTest, ACorruptGlyphEntryDrawsAsMissing) {
+  makeFont();
+  // Glyph 3 claims more bytes than its pixels need, as a corrupt .cpfont does.
+  constexpr size_t GLYPH_OFFSET = 64 + 24;
+  EpdGlyph glyph{};
+  std::memcpy(&glyph, sdFontTestFile.data() + GLYPH_OFFSET + 3 * sizeof(glyph), sizeof(glyph));
+  glyph.dataLength = 49335;
+  std::memcpy(sdFontTestFile.data() + GLYPH_OFFSET + 3 * sizeof(glyph), &glyph, sizeof(glyph));
+  SdCardFont font;
+  ASSERT_TRUE(font.load("fixture"));
+  ASSERT_EQ(0, font.prewarm(page(FIRST, 5).c_str(), 1, false, false, false));
+  const auto* data = font.getEpdFont()->data;
+  for (uint32_t cp = FIRST; cp < FIRST + 5; ++cp) {
+    const EpdGlyph* found = nullptr;
+    for (uint32_t i = 0; i < data->intervalCount; ++i) {
+      const auto& interval = data->intervals[i];
+      if (cp >= interval.first && cp <= interval.last) found = data->glyph + interval.offset + cp - interval.first;
+    }
+    ASSERT_NE(nullptr, found);
+    if (cp == FIRST + 3) {
+      EXPECT_EQ(0, found->dataLength);
+      EXPECT_EQ(0, found->width);
+    } else {
+      EXPECT_EQ(BITMAP_BYTES, found->dataLength);
+    }
+  }
+}
+
+TEST(SdCardFontTest, SparseItalicStyleFindsThePackedBitmapSlot) {
+  makeFont();
+  sdFontTestFile[32] = 2;  // Single italic face, stored in the first slot.
+  SdCardFont font;
+  ASSERT_TRUE(font.load("fixture"));
+  EXPECT_EQ(nullptr, font.getEpdFont(0));
+  ASSERT_NE(nullptr, font.getEpdFont(2));
+  ASSERT_EQ(0, font.prewarm(page(FIRST, 5).c_str(), 4, false, false, false));
+  const auto* data = font.getEpdFont(2)->data;
+  ASSERT_NE(nullptr, data->bitmap);
+  EXPECT_EQ(data->bitmap, font.miniGlyphBitmap(data->glyphMissCtx, 0));
+  EXPECT_EQ(nullptr, font.miniGlyphBitmap(data->glyphMissCtx, UINT32_MAX));
 }

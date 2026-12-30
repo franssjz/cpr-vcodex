@@ -41,6 +41,7 @@ class HalFile {
     stream.close();
     return !stream.fail();
   }
+  uint64_t fileSize64() const { return std::filesystem::file_size(path); }
   bool isDirectory() const { return directory; }
   void getName(char* output, const size_t outputSize) const {
     if (!output || outputSize == 0) return;
@@ -92,7 +93,12 @@ class HalStorage {
 
   bool exists(const char* path) const { return std::filesystem::exists(resolve(path)); }
   bool remove(const char* path) const { return std::filesystem::remove(resolve(path)); }
+  mutable int failedPromotions = 0;
   bool rename(const char* from, const char* to) const {
+    if (failedPromotions > 0 && (std::string(from).ends_with(".tmp") || std::string(from).ends_with(".prev"))) {
+      --failedPromotions;
+      return false;
+    }
     std::error_code error;
     std::filesystem::rename(resolve(from), resolve(to), error);
     return !error;

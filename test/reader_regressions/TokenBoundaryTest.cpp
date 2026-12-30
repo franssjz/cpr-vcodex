@@ -7,17 +7,17 @@ TEST(TokenBoundaryRegression, DistinguishesNormalAndBreakableAttachments) {
   EXPECT_FALSE(TokenBoundary::allowsBreak(true, false));
   EXPECT_TRUE(TokenBoundary::allowsBreak(true, true));
 
-  EXPECT_TRUE(TokenBoundary::isJustifiableGap(false, false, false));
-  EXPECT_FALSE(TokenBoundary::isJustifiableGap(true, true, false));
-  EXPECT_TRUE(TokenBoundary::isJustifiableGap(true, false, true));
+  EXPECT_TRUE(TokenBoundary::isJustifiableGap(false, false));
+  EXPECT_FALSE(TokenBoundary::isJustifiableGap(true, false));
+  EXPECT_TRUE(TokenBoundary::isJustifiableGap(true, true));
 }
 
 TEST(TokenBoundaryRegression, VisibleHyphensBreakButConditionalOnesKeepTheirMeaning) {
   EXPECT_TRUE(TokenBoundary::allowsBreakAfterExplicitHyphen('-'));
-  EXPECT_TRUE(TokenBoundary::allowsBreakAfterExplicitHyphen(0x2014));  // em dash
-  EXPECT_TRUE(TokenBoundary::allowsBreakAfterExplicitHyphen(0x2010));  // hyphen
-  EXPECT_TRUE(TokenBoundary::allowsBreakAfterExplicitHyphen(0x2013));  // en dash
-  EXPECT_TRUE(TokenBoundary::allowsBreakAfterExplicitHyphen(0xFF0D));  // full-width hyphen
+  EXPECT_TRUE(TokenBoundary::allowsBreakAfterExplicitHyphen(0x2014));   // em dash
+  EXPECT_TRUE(TokenBoundary::allowsBreakAfterExplicitHyphen(0x2010));   // hyphen
+  EXPECT_TRUE(TokenBoundary::allowsBreakAfterExplicitHyphen(0x2013));   // en dash
+  EXPECT_TRUE(TokenBoundary::allowsBreakAfterExplicitHyphen(0xFF0D));   // full-width hyphen
   EXPECT_FALSE(TokenBoundary::allowsBreakAfterExplicitHyphen(0x00AD));  // soft hyphen
   EXPECT_FALSE(TokenBoundary::allowsBreakAfterExplicitHyphen(0x2011));  // non-breaking hyphen
   EXPECT_FALSE(TokenBoundary::allowsBreakAfterExplicitHyphen('.'));

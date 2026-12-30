@@ -35,7 +35,9 @@ class FontCacheManager;
 // straight to C APIs (drawText) with no std::string materialization.
 class TextBlock final : public Block {
  public:
+  uint32_t lastWordOffset = 0;  // Layout only, never serialized.
   struct LinkSpan {
+    uint8_t id;
     char href[FOOTNOTE_HREF_LEN];
     int16_t x;
     int16_t width;
@@ -74,6 +76,7 @@ class TextBlock final : public Block {
 
  public:
   static constexpr uint8_t WORD_FLAG_INSERTED_HYPHEN = 0x01;
+  static constexpr uint8_t WORD_FLAG_JOINED = 0x02;  // Inline style split within the same word.
 
   // Flatten-on-construct: copies the layout-time vectors into the arena; the
   // vectors die with the caller. On arena OOM the block is empty and valid()
@@ -102,6 +105,7 @@ class TextBlock final : public Block {
   EpdFontFamily::Style wordStyle(uint16_t i) const { return static_cast<EpdFontFamily::Style>(stylesArr[i]); }
   uint8_t focusBoundary(uint16_t i) const { return focusPresent ? focusBoundaryArr[i] : 0; }
   uint16_t focusSuffixX(uint16_t i) const { return focusPresent ? focusSuffixXArr[i] : 0; }
+  bool wordJoinsPrevious(uint16_t i) const { return layoutFlagsPresent && (layoutFlagsArr[i] & WORD_FLAG_JOINED) != 0; }
   bool wordEndsWithInsertedHyphen(uint16_t i) const {
     return layoutFlagsPresent && (layoutFlagsArr[i] & WORD_FLAG_INSERTED_HYPHEN) != 0;
   }

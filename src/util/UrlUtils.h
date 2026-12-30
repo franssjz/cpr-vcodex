@@ -1,7 +1,12 @@
 #pragma once
 #include <string>
+#include <string_view>
 
 namespace UrlUtils {
+
+// OPDS credentials belong to the configured scheme, authority and port.
+// Reject ambiguous authorities instead of sending Basic auth to another host.
+bool sameOrigin(std::string_view server, std::string_view target);
 
 /**
  * Prepend http:// if no protocol specified (server will redirect to https if needed)

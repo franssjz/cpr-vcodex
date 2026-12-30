@@ -291,18 +291,19 @@ TEST(EpdFont, KernLookupEmptyRowIsZero) {
 }
 
 TEST(EpdFont, GlyphLookup) {
-  ASSERT_NE(testFont().getGlyph('T'), nullptr);
-  ASSERT_NE(testFont().getGlyph('a'), nullptr);
-  ASSERT_NE(testFont().getGlyph('o'), nullptr);
-  ASSERT_NE(testFont().getGlyph('x'), nullptr);
-  EXPECT_EQ(testFont().getGlyph('T')->advanceX, 137);
-  EXPECT_EQ(testFont().getGlyph('a')->advanceX, 130);
-  EXPECT_EQ(testFont().getGlyph('o')->advanceX, 145);
-  EXPECT_EQ(testFont().getGlyph('x')->advanceX, 136);
+  EpdGlyph scratch;
+  ASSERT_NE(testFont().getGlyph('T', scratch), nullptr);
+  ASSERT_NE(testFont().getGlyph('a', scratch), nullptr);
+  ASSERT_NE(testFont().getGlyph('o', scratch), nullptr);
+  ASSERT_NE(testFont().getGlyph('x', scratch), nullptr);
+  EXPECT_EQ(testFont().getGlyph('T', scratch)->advanceX, 137);
+  EXPECT_EQ(testFont().getGlyph('a', scratch)->advanceX, 130);
+  EXPECT_EQ(testFont().getGlyph('o', scratch)->advanceX, 145);
+  EXPECT_EQ(testFont().getGlyph('x', scratch)->advanceX, 136);
 
   // No U+FFFD in font, so unknown codepoints return nullptr
-  EXPECT_EQ(testFont().getGlyph('Z'), nullptr);
-  EXPECT_EQ(testFont().getGlyph('b'), nullptr);
+  EXPECT_EQ(testFont().getGlyph('Z', scratch), nullptr);
+  EXPECT_EQ(testFont().getGlyph('b', scratch), nullptr);
 }
 
 // Known-value regression tests.  Expected widths are computed by hand using

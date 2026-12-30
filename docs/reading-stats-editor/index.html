@@ -1385,6 +1385,8 @@
         chapterTitle: "Chapter title",
         totalReadingMinutes: "Total reading minutes",
         lastSessionMinutes: "Last session minutes",
+        paceLabel: "Estimated words per minute",
+        pacePages: "Timed pages",
         bookProgress: "Book progress %",
         chapterProgress: "Chapter progress %",
         firstReadAt: "First read at",
@@ -1459,6 +1461,8 @@
         chapterTitle: "Título de capítulo",
         totalReadingMinutes: "Minutos totales de lectura",
         lastSessionMinutes: "Minutos de la última sesión",
+        paceLabel: "Palabras por minuto estimadas",
+        pacePages: "Páginas medidas",
         bookProgress: "Progreso del libro %",
         chapterProgress: "Progreso del capítulo %",
         firstReadAt: "Primera lectura",
@@ -3368,6 +3372,9 @@
         totalReadingMs: toUInt(book.totalReadingMs),
         sessions: toUInt(book.sessions),
         lastSessionMs: toUInt(book.lastSessionMs),
+        paceWords: toUInt(book.paceWords),
+        paceSeconds: toUInt(book.paceSeconds),
+        pacePages: toUInt(book.pacePages),
         firstReadAt: toUInt(book.firstReadAt),
         lastReadAt: toUInt(book.lastReadAt),
         completedAt: toUInt(book.completedAt),
@@ -3818,6 +3825,13 @@
       }
     }
 
+    function readingSpeed(book) {
+      if (book.pacePages < 3 || book.paceWords < 300 || !book.paceSeconds ||
+          book.paceWords < 15 * book.pacePages || book.paceSeconds < 4 * book.pacePages ||
+          book.paceSeconds > 180 * book.pacePages || book.paceWords > 15 * book.paceSeconds) return "--";
+      return Math.round(60 * book.paceWords / book.paceSeconds);
+    }
+
     function renderDetailsTab(container, book) {
       container.innerHTML = `
         <div class="form-grid">
@@ -3831,6 +3845,10 @@
           ${numberField("totalReadingMinutes", t("totalReadingMinutes"), msToMinutes(book.totalReadingMs))}
           ${numberField("sessions", t("sessions"), book.sessions)}
           ${numberField("lastSessionMinutes", t("lastSessionMinutes"), msToMinutes(book.lastSessionMs))}
+          ${book.pacePages ? `<div class="field"><label>${escapeHtml(t("paceLabel"))}</label>
+            <output>${readingSpeed(book)}</output></div>
+            <div class="field"><label>${escapeHtml(t("pacePages"))}</label>
+            <output>${toUInt(book.pacePages)}</output></div>` : ""}
           ${numberField("lastProgressPercent", t("bookProgress"), book.lastProgressPercent)}
           ${numberField("chapterProgressPercent", t("chapterProgress"), book.chapterProgressPercent)}
           ${datetimeField("firstReadAt", t("firstReadAt"), datetimeDisplayFromEpoch(book.firstReadAt))}

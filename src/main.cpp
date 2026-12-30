@@ -21,13 +21,18 @@
 #include <VectorFontSupport.h>
 #include <WiFi.h>
 #include <XteinkDetect.h>
+#ifdef CROSSPOINT_PACKED_BUILTIN_FONTS
+#include <BuiltinFontsShared.generated.h>
+#else
 #include <builtinFonts/all.h>
+#endif
 #include <esp_ota_ops.h>
 #if FREEINK_CAP_TOUCH
 #include <esp_sntp.h>
 #endif
 
 #include <cstring>
+#include <ctime>
 
 #include "AchievementsStore.h"
 #include "CrossPointSettings.h"
@@ -59,6 +64,7 @@
 #include "util/ButtonNavigator.h"
 #include "util/CprVcodexLogs.h"
 #include "util/PluginEvents.h"
+#include "util/ReaderSchedule.h"
 #include "util/ScreenshotUtil.h"
 #include "util/TimeUtils.h"
 #include "util/Timezones.h"
@@ -1062,6 +1068,27 @@ void loop() {
 
   halTiltSensor.update(SETTINGS.tiltPageTurn, SETTINGS.orientation, activityManager.isReaderActivity());
 
+  // Check a live RTC/NTP clock only. The saved Sync Day date is not a clock.
+  static ReaderSchedule schedule;
+  static unsigned long checkedAt = 0;
+  if (!checkedAt || millis() - checkedAt >= 1000) {
+    checkedAt = millis();
+    const time_t now = SETTINGS.nightSchedule ? TimeUtils::getCurrentValidTimestamp() : 0;
+    struct tm local{};
+    const int hour = now && localtime_r(&now, &local) ? local.tm_hour : -1;
+    bool changed = false;
+    {
+      RenderLock lock(RenderLock::Mode::Try);
+      if (lock.ownsLock() &&
+          schedule.update(SETTINGS.nightSchedule, SETTINGS.nightStart, SETTINGS.nightEnd, hour, SETTINGS.darkMode)) {
+        renderer.setDarkMode(SETTINGS.darkMode);
+        renderer.requestNextFullRefresh();
+        changed = true;
+      }
+    }
+    if (changed) activityManager.requestUpdate();
+  }
+
   // Under the render lock, so a step never overlaps the themes' gauge reads.
   static bool gaugeCapacityPending = true;
   if (gaugeCapacityPending) {
@@ -1274,6 +1301,8 @@ void loop() {
   activityManager.loop();
   TimeUtils::tickSystemClockFromRtc();
   const unsigned long activityDuration = millis() - activityStartTime;
+  // Long foreground operations should not count as idle time.
+  lastActivityTime += activityDuration;
 
   const unsigned long loopDuration = millis() - loopStartTime;
   if (loopDuration > maxLoopDuration) {
@@ -1292,6 +1321,10 @@ void loop() {
       return;
     }
     skipLoopDelay = activityManager.skipLoopDelay();
+#ifndef SIMULATOR
+    // UC8253 decides when a completed refresh can safely park the HV rails.
+    if (gpio.deviceIsX3() && !skipLoopDelay) display.serviceIdlePanel();
+#endif
   }
 
   // Add delay at the end of the loop to prevent tight spinning

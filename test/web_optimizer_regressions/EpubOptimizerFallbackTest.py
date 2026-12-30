@@ -9,7 +9,20 @@ HTML_PATH = pathlib.Path(__file__).resolve().parents[2] / "src" / "network" / "h
 class EpubOptimizerFallbackTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.source = HTML_PATH.read_text(encoding="utf-8")
+        cls.source = (HTML_PATH.parent / "js" / "epub-optimizer.js").read_text(encoding="utf-8")
+
+    def test_load_scripts_only_when_requested(self):
+        page = HTML_PATH.read_text(encoding="utf-8")
+        self.assertNotIn('<script src="/js/jszip.min.js"', page)
+        self.assertNotIn("async function convertEpubFile(", page)
+        self.assertIn("await ensureJSZip();", page)
+        self.assertIn("await loadEpubScript('/js/epub-optimizer.js')", page)
+        self.assertIn("epubScripts.delete(src)", page)
+        self.assertIn("async function convertEpubFile(", self.source)
+        picker = page.split("async function showImagePicker(file)", 1)[1].split("function renderImageGrid", 1)[0]
+        self.assertIn("await ensureEpubOptimizer()", picker)
+        self.assertNotIn("startConversionWithImageStates();", picker)
+        self.assertNotIn("uploadFile();", picker)
 
     def test_failed_conversion_preserves_original_path(self):
         helper = re.search(

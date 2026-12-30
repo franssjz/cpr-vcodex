@@ -63,6 +63,26 @@ def replace_once(path, old, new, label):
     return True
 
 
+CRC_ZUTIL_INCLUDE = '#include "zutil.h"'
+CRC_ROM_PROTOTYPE = """
+#ifdef ESP_PLATFORM
+#include <stdint.h>
+/* Declared in esp_rom_crc.h. Prototyped here so this file does not depend on
+   the IDF include path reaching library builds. */
+uint32_t esp_rom_crc32_le(uint32_t crc, const uint8_t *buf, uint32_t len);
+#endif
+"""
+CRC_NULL_GUARD = "    if (buf == Z_NULL) return 0UL;"
+CRC_ROM_CALL = """
+#ifdef ESP_PLATFORM
+    /* The ESP ROM CRC-32 uses zlib's reflected polynomial, initial inversion
+       and final inversion, so it returns the same value for the same
+       (crc, buf, len) and chains the same way. Taking it from ROM keeps the
+       slice-by-eight table and crc32_little() out of flash. */
+    return esp_rom_crc32_le((uint32_t)crc, (const uint8_t *)buf, (uint32_t)len);
+#endif
+"""
+
 def patch_pngdec():
     libdeps_dir = os.path.join(env["PROJECT_DIR"], ".pio", "libdeps")  # noqa: F821
     if not os.path.isdir(libdeps_dir):
@@ -77,6 +97,10 @@ def patch_pngdec():
             continue
 
         changed = False
+        if environment == env["PIOENV"] and environment in ("default", "gh_release", "gh_release_rc", "slim"):
+            crc = os.path.join(source_dir, "crc32.c")
+            changed |= replace_once(crc, CRC_ZUTIL_INCLUDE, CRC_ZUTIL_INCLUDE + CRC_ROM_PROTOTYPE, "ROM declaration")
+            changed |= replace_once(crc, CRC_NULL_GUARD, CRC_NULL_GUARD + CRC_ROM_CALL, "ROM CRC32")
         changed |= replace_once(header_path, HEADER_OLD, HEADER_NEW, "header")
         changed |= replace_once(cpp_path, DECODE_OLD, DECODE_NEW, "decode")
 

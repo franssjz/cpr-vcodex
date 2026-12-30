@@ -18,6 +18,7 @@
 #include <utility>
 
 #include "KOReaderCredentialStore.h"
+#include "KOReaderXPath.h"
 
 int KOReaderSyncClient::lastHttpCode = 0;
 int KOReaderSyncClient::lastEspError = 0;
@@ -610,7 +611,8 @@ KOReaderSyncClient::Error KOReaderSyncClient::getProgress(const std::string& doc
   for (int profileIndex = 0; profileIndex < profileCount; profileIndex++) {
     const EndpointProfile profile = profiles[profileIndex];
     const bool hasFallback = profileIndex + 1 < profileCount;
-    const std::string url = buildEndpointUrl(profile, "/syncs/progress/" + documentHash);
+    const std::string url =
+        buildEndpointUrl(profile, "/syncs/progress/" + documentHash + "?position_kinds=locator,percentage");
     esp_err_t err = ESP_FAIL;
     int httpCode = 0;
 
@@ -689,16 +691,20 @@ KOReaderSyncClient::Error KOReaderSyncClient::getProgress(const std::string& doc
         return JSON_ERROR;
       }
 
-      // kosync returns HTTP 200 + empty body ("{}") when no progress exists.
-      // Treat missing progress field as NOT_FOUND to avoid applying a zeroed position.
-      if (doc["progress"].isNull()) {
-        LOG_INF("KOSync", "Empty progress payload — treating as not found");
+      // Some servers have a percentage from a different reader, without
+      // an EPUB locator. Never convert an empty payload into a page-zero sync.
+      const char* locator = doc["progress"].as<const char*>();
+      const bool hasPercentage = doc["percentage"].is<float>();
+      const float percentage = doc["percentage"].as<float>();
+      if (hasPercentage && !(percentage >= 0.0f && percentage <= 1.0f)) return INVALID_RESPONSE;
+      if ((!locator || !*locator) && !hasPercentage) {
         rememberResolvedProfile(profile);
         return NOT_FOUND;
       }
 
       outProgress.document = documentHash;
-      outProgress.progress = doc["progress"].as<std::string>();
+      outProgress.progress = locator ? locator : "";
+      normalizeEpubBodies(outProgress.progress);
       outProgress.percentage = doc["percentage"].as<float>();
       outProgress.device = doc["device"].as<std::string>();
       outProgress.deviceId = doc["device_id"].as<std::string>();
@@ -717,6 +723,7 @@ KOReaderSyncClient::Error KOReaderSyncClient::getProgress(const std::string& doc
           const uint16_t para = pos["para"].as<uint16_t>();
           if (para > 0) rich.paragraphIndex = para;
           rich.xpath = pos["xpath"].as<const char*>() ? pos["xpath"].as<const char*>() : "";
+          normalizeEpubBodies(rich.xpath);
           LOG_DBG("KOSync", "Got rich position: spine=%u page=%u/%u para=%u", rich.spineIndex, rich.pageNumber,
                   rich.totalPages, para);
           outProgress.position = std::move(rich);

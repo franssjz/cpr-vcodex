@@ -25,6 +25,28 @@ bool shouldEncode(const unsigned char c) {
 }
 }  // namespace
 
+bool sameOrigin(std::string_view server, std::string_view target) {
+  const auto authority = [](std::string_view url) {
+    if (url.starts_with("https://"))
+      url.remove_prefix(8);
+    else if (url.starts_with("http://"))
+      url.remove_prefix(7);
+    const auto host = url.substr(0, url.find_first_of("/?#"));
+    if (host.find_first_of("@\\") != std::string_view::npos) return std::string_view{};
+    return host;
+  };
+  const bool secure = server.starts_with("https://");
+  if (secure != target.starts_with("https://")) return false;
+  if (!secure && !target.starts_with("http://")) return false;
+  const auto stripDefault = [secure](std::string_view host) {
+    const std::string_view port = secure ? ":443" : ":80";
+    if (host.ends_with(port)) host.remove_suffix(port.size());
+    return host;
+  };
+  const auto a = stripDefault(authority(server));
+  return !a.empty() && a == stripDefault(authority(target));
+}
+
 std::string ensureProtocol(const std::string& url) {
   if (url.find("://") == std::string::npos) {
     return "http://" + url;

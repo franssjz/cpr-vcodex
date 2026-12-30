@@ -747,6 +747,7 @@ void XtcReaderActivity::renderPage() {
 }
 
 void XtcReaderActivity::saveProgress() const {
+  if (progressReadFailed) return;
   if (!xtc) return;
   READING_STATS.updateProgress(xtc->calculateProgress(currentPage), currentPage + 1 >= xtc->getPageCount(),
                                getChapterTitleForStats(*xtc, currentPage),
@@ -770,28 +771,28 @@ void XtcReaderActivity::saveProgress() const {
 
 void XtcReaderActivity::loadProgress() {
   if (!xtc) return;
-  HalFile f;
   bool loadedFromLegacy = false;
   const std::string stableProgressPath = getStableProgressPath(stableBookId);
   const std::string legacyProgressPath = getLegacyProgressPath(*xtc);
-  const std::string progressPath = (!stableProgressPath.empty() && Storage.exists(stableProgressPath.c_str()))
-                                       ? stableProgressPath
-                                       : legacyProgressPath;
-  if (progressPath == legacyProgressPath) {
-    loadedFromLegacy = !stableProgressPath.empty() && Storage.exists(legacyProgressPath.c_str());
+  uint8_t data[4];
+  const int dataSize =
+      ProgressFile::readRecord("XTR", stableProgressPath, legacyProgressPath, data, sizeof(data), loadedFromLegacy);
+  progressReadFailed = dataSize < 0;
+  if (progressReadFailed) {
+    LOG_ERR("XTR", "Progress unreadable; saves paused until reopen");
+    RenderLock lock(*this);
+    GUI.drawPopup(renderer, tr(STR_SAVE_PROGRESS_FAILED));
+    renderer.displayBuffer();
+    delay(1200);
   }
-  if (Storage.openFileForRead("XTR", progressPath, f)) {
-    uint8_t data[4];
-    if (f.read(data, 4) == 4) {
-      currentPage = data[0] | (data[1] << 8) | (data[2] << 16) | (data[3] << 24);
+  if (dataSize > 0) {
+    currentPage = data[0] | (data[1] << 8) | (data[2] << 16) | (data[3] << 24);
 
-      // Validate page number: a stale end-of-book sentinel reopens on the last page.
-      if (currentPage >= xtc->getPageCount()) {
-        currentPage = xtc->getPageCount() > 0 ? xtc->getPageCount() - 1 : 0;
-      }
-      LOG_DBG("XTR", "Loaded progress: page %lu/%lu", currentPage + 1, xtc->getPageCount());
+    // Validate page number: a stale end-of-book sentinel reopens on the last page.
+    if (currentPage >= xtc->getPageCount()) {
+      currentPage = xtc->getPageCount() > 0 ? xtc->getPageCount() - 1 : 0;
     }
-    f.close();
+    LOG_DBG("XTR", "Loaded progress: page %lu/%lu", currentPage + 1, xtc->getPageCount());
     if (loadedFromLegacy) {
       saveProgress();
     }

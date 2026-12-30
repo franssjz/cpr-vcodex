@@ -28,3 +28,6 @@ target_include_directories(BookmarksWindowTest PRIVATE ${CMAKE_CURRENT_BINARY_DI
   ${REPO_ROOT}/freeink-sdk/libs/ui/FreeInkUI/include)
 target_link_libraries(BookmarksWindowTest PRIVATE crosspoint_test_common GTest::gtest_main)
 gtest_discover_tests(BookmarksWindowTest)
+if(MSVC)
+  target_compile_options(BookmarksWindowTest PRIVATE /FIFreeInkAttributes.h)
+endif()

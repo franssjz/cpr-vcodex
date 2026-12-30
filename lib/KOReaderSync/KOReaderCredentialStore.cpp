@@ -4,6 +4,7 @@
 #include <Logging.h>
 #include <MD5Builder.h>
 #include <ObfuscationUtils.h>
+#include <OwnedFileSwap.h>
 #include <Serialization.h>
 
 #include <string>
@@ -60,6 +61,7 @@ bool KOReaderCredentialStore::saveToFile() const {
 }
 
 bool KOReaderCredentialStore::loadFromFile() {
+  if (!OwnedFileSwap::recover(KOREADER_PROFILES_FILE_JSON)) return false;
   const std::string tempPath = std::string(KOREADER_PROFILES_FILE_JSON) + ".tmp";
   if (!Storage.exists(KOREADER_PROFILES_FILE_JSON) && Storage.exists(tempPath.c_str())) {
     if (Storage.rename(tempPath.c_str(), KOREADER_PROFILES_FILE_JSON)) {

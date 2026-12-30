@@ -1,6 +1,7 @@
 #pragma once
 #include <ArduinoJson.h>
 #include <KOReaderSyncClient.h>
+#include <KOReaderXPath.h>
 
 #include <algorithm>
 #include <cctype>
@@ -62,7 +63,8 @@ struct FakeCredentialStore {
   std::string getMd5Password() const { return password.empty() ? "empty-password-hash" : "password-hash"; }
   std::string getBaseUrl() const { return baseUrl; }
   const std::string& getServerUrl() const { return baseUrl; }
-  bool supportsRichProgress() const { return false; }
+  bool rich = false;
+  bool supportsRichProgress() const { return rich; }
   bool supportsExtendedMetadata() const { return false; }
 };
 inline FakeCredentialStore KOREADER_STORE;

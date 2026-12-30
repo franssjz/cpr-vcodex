@@ -189,6 +189,9 @@ std::vector<SettingInfo> buildDisplaySettings() {
       // Dark mode = inverted output polarity everywhere (upstream's "night
       // mode"; screenInverted aliases this field).
       SettingInfo::Toggle(StrId::STR_DARK_MODE, &CrossPointSettings::darkMode),
+      SettingInfo::Toggle(StrId::STR_NIGHT_SCHEDULE, &CrossPointSettings::nightSchedule),
+      SettingInfo::Value(StrId::STR_NIGHT_START, &CrossPointSettings::nightStart, {0, 23, 1}),
+      SettingInfo::Value(StrId::STR_NIGHT_END, &CrossPointSettings::nightEnd, {0, 23, 1}),
   };
   // The sunlight fading fix is a grayscale-waveform compensation that does not
   // apply on touch boards / the X4 Pro / X4 Classic (plain OTP waveform).
@@ -297,8 +300,9 @@ std::vector<SettingInfo> buildControlsSettings() {
         SettingInfo::Toggle(StrId::STR_BACK_SHORT_TO_FILE_BROWSER, &CrossPointSettings::backShortToFileBrowser));
   }
   if (halTiltSensor.isAvailable()) {
-    v.push_back(SettingInfo::Enum(StrId::STR_TILT_PAGE_TURN, &CrossPointSettings::tiltPageTurn,
-                                  {StrId::STR_STATE_OFF, StrId::STR_NORMAL, StrId::STR_INVERTED}));
+    v.push_back(
+        SettingInfo::Enum(StrId::STR_TILT_PAGE_TURN, &CrossPointSettings::tiltPageTurn,
+                          {StrId::STR_STATE_OFF, StrId::STR_NORMAL, StrId::STR_INVERTED, StrId::STR_TILT_NEXT_ONLY}));
   }
   if (BoardConfig::hasHaptics()) {
     v.push_back(SettingInfo::Enum(StrId::STR_VIBRATION, &CrossPointSettings::vibration,
@@ -318,6 +322,7 @@ std::vector<SettingInfo> buildSystemSettings() {
       SettingInfo::Toggle(StrId::STR_SHOW_HIDDEN_FILES, &CrossPointSettings::showHiddenFiles),
       SettingInfo::Toggle(StrId::STR_HIDE_FILE_EXTENSION, &CrossPointSettings::hideFileExtension),
       SettingInfo::Toggle(StrId::STR_LIBRARY_USE_METADATA, &CrossPointSettings::libraryUseMetadata),
+      SettingInfo::Toggle(StrId::STR_INDEX_CHARGING, &CrossPointSettings::indexCharging),
       SettingInfo::Toggle(StrId::STR_REMOVE_READ_FROM_RECENTS, &CrossPointSettings::removeReadBooksFromRecents),
       SettingInfo::Action(StrId::STR_WIFI_NETWORKS, SettingAction::Network),
       SettingInfo::Action(StrId::STR_KOREADER_SYNC, SettingAction::KOReaderSync),
@@ -1136,6 +1141,11 @@ void SettingsActivity::openSleepTimeoutPicker() {
 }
 
 std::string SettingsActivity::settingValueText(const SettingInfo& setting) const {
+  if (setting.valuePtr == &CrossPointSettings::nightStart || setting.valuePtr == &CrossPointSettings::nightEnd) {
+    char formatted[8];
+    snprintf(formatted, sizeof(formatted), "%02u:00", static_cast<unsigned>(SETTINGS.*(setting.valuePtr)));
+    return formatted;
+  }
   if (setting.nameId == StrId::STR_FONT_FAMILY && SETTINGS.sdFontFamilyName[0] != '\0') {
     return SETTINGS.sdFontFamilyName;
   }

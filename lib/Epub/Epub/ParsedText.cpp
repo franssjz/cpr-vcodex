@@ -193,35 +193,40 @@ std::vector<Hyphenator::BreakInfo> hangulLineEndBreaks(const std::string& word) 
 }
 
 std::vector<size_t> cjkCharacterBreakByteOffsets(const std::string& text) {
-  struct CodepointBoundary {
-    uint32_t cp;
-    size_t endOffset;
-  };
-
-  std::vector<CodepointBoundary> codepoints;
-  codepoints.reserve(text.size());
-  bool hasCjkBreakable = false;
-
   const auto* ptr = reinterpret_cast<const unsigned char*>(text.c_str());
   const auto* const start = ptr;
+  uint32_t previous = utf8NextCodepoint(&ptr);
+  if (previous == 0) return {};
+  bool hasCjkBreakable = utf8IsCjkBreakable(previous);
+  // Count first so words without accepted boundaries need no storage.
+  size_t boundaryCount = 0;
+
   while (*ptr) {
-    const uint32_t cp = utf8NextCodepoint(&ptr);
-    if (cp == 0) break;
-    if (utf8IsCjkBreakable(cp)) {
+    const uint32_t current = utf8NextCodepoint(&ptr);
+    if (current == 0) break;
+    if (utf8IsCjkBreakable(current)) {
       hasCjkBreakable = true;
     }
-    codepoints.push_back({cp, static_cast<size_t>(ptr - start)});
+    if (hasCjkBreakOpportunityBetween(previous, current)) {
+      ++boundaryCount;
+    }
+    previous = current;
   }
 
-  if (!hasCjkBreakable || codepoints.size() < 2) return {};
+  if (!hasCjkBreakable || boundaryCount == 0) return {};
 
   std::vector<size_t> allowedOffsets;
-  allowedOffsets.reserve(codepoints.size() - 1);
-  for (size_t i = 0; i + 1 < codepoints.size(); ++i) {
-    const uint32_t current = codepoints[i].cp;
-    const uint32_t next = codepoints[i + 1].cp;
-    if (!hasCjkBreakOpportunityBetween(current, next)) continue;
-    allowedOffsets.push_back(codepoints[i].endOffset);
+  allowedOffsets.reserve(boundaryCount);
+  ptr = start;
+  previous = utf8NextCodepoint(&ptr);
+  while (*ptr) {
+    const size_t offset = static_cast<size_t>(ptr - start);
+    const uint32_t current = utf8NextCodepoint(&ptr);
+    if (current == 0) break;
+    if (hasCjkBreakOpportunityBetween(previous, current)) {
+      allowedOffsets.push_back(offset);
+    }
+    previous = current;
   }
   return allowedOffsets;
 }
@@ -807,6 +812,7 @@ void ParsedText::layoutAndExtractLines(const GfxRenderer& renderer, const int fo
   } else {
     lineBreakIndices = computeLineBreaks(renderer, fontId, pageWidth, wordWidths, wordContinues, wordNoSpaceBefore);
   }
+  if (lineBreakIndices.empty()) return;
   const size_t lineCount = includeLastLine ? lineBreakIndices.size() : lineBreakIndices.size() - 1;
 
   for (size_t i = 0; i < lineCount; ++i) {
@@ -1377,7 +1383,13 @@ void ParsedText::extractLine(const size_t breakIndex, const int pageWidth, const
                              const std::function<void(std::unique_ptr<TextBlock>, uint32_t)>& processLine,
                              const GfxRenderer& renderer, const int fontId) {
   const size_t lineBreak = lineBreakIndices[breakIndex];
-  const size_t lastBreakAt = breakIndex > 0 ? lineBreakIndices[breakIndex - 1] : 0;
+  size_t lastBreakAt = breakIndex > 0 ? lineBreakIndices[breakIndex - 1] : 0;
+  // A no-break space carried across a soft wrap must not indent the next line.
+  if (breakIndex > 0 || firstLineConsumed) {
+    while (lastBreakAt + 1 < lineBreak && continuesVec[lastBreakAt] && wordAt(lastBreakAt) == " ") {
+      ++lastBreakAt;
+    }
+  }
   const size_t lineWordCount = lineBreak - lastBreakAt;
   const uint32_t lineVisibleOffset = visibleOffsetAt(lastBreakAt);
 
@@ -1419,8 +1431,9 @@ void ParsedText::extractLine(const size_t breakIndex, const int pageWidth, const
     lineWordWidthSum += wordWidths[lastBreakAt + wordIdx];
     if (wordIdx == 0) continue;
     const size_t boundaryIdx = lastBreakAt + wordIdx;
-    const bool isSpaceToken = lineWords[wordIdx] == " ";
-    if (TokenBoundary::isJustifiableGap(continuesVec[boundaryIdx], noSpaceBeforeVec[boundaryIdx], isSpaceToken)) {
+    const bool isStretchableSpace =
+        lineWords[wordIdx] == " " && wordIdx + 1 < lineWordCount && continuesVec[boundaryIdx + 1];
+    if (TokenBoundary::isJustifiableGap(continuesVec[boundaryIdx], isStretchableSpace)) {
       actualGapCount++;
     }
     if (continuesVec[boundaryIdx]) {
@@ -1525,7 +1538,8 @@ void ParsedText::extractLine(const size_t breakIndex, const int pageWidth, const
                                                 reorderedStylesScratch[wordIdx - 1]),
                        wordSpacingPercent);
       } else if (wordIdx > 0 && reorderedContinuesScratch[wordIdx]) {
-        if (reorderedWordsScratch[wordIdx] == " ") {
+        if (reorderedWordsScratch[wordIdx] == " " && wordIdx + 1 < reorderedWidthsScratch.size() &&
+            reorderedContinuesScratch[wordIdx + 1]) {
           reorderedGapCount++;
         }
         reorderedNaturalGaps += renderer.getKerning(fontId, lastCodepoint(reorderedWordsScratch[wordIdx - 1]),
@@ -1693,9 +1707,14 @@ void ParsedText::extractLine(const size_t breakIndex, const int pageWidth, const
   };
 
   // Layout-inserted hyphen markers follow the visual order like every other per-word array.
-  std::vector<uint8_t> lineLayoutFlags(lineWordCount);
+  std::vector<uint8_t> lineLayoutFlags;
   for (size_t i = 0; i < lineWordCount; i++) {
-    lineLayoutFlags[i] = wordLayoutFlags[lastBreakAt + (willReorder ? visualOrderScratch[i] : i)];
+    uint8_t flags = wordLayoutFlags[lastBreakAt + (willReorder ? visualOrderScratch[i] : i)];
+    const bool joined = willReorder ? reorderedContinuesScratch[i] : continuesVec[lastBreakAt + i];
+    if (i && joined && lineWords[i] != " " && lineWords[i - 1] != " ") flags |= TextBlock::WORD_FLAG_JOINED;
+    if (!flags) continue;
+    if (lineLayoutFlags.empty()) lineLayoutFlags.resize(lineWordCount);
+    lineLayoutFlags[i] = flags;
   }
 
   std::vector<TextBlock::LinkSpan> lineLinks;
@@ -1714,6 +1733,7 @@ void ParsedText::extractLine(const size_t breakIndex, const int pageWidth, const
     if (spanIndex == lineLinkIdsSeen.size()) {
       lineLinks.emplace_back();
       auto& span = lineLinks.back();
+      span.id = linkId;
       strncpy(span.href, linkTargets[linkId - 1].c_str(), sizeof(span.href) - 1);
       span.href[sizeof(span.href) - 1] = '\0';
       span.x = lineXPos[i];
@@ -1754,6 +1774,7 @@ void ParsedText::extractLine(const size_t breakIndex, const int pageWidth, const
       processLine(nullptr, lineVisibleOffset);
       return;
     }
+    block->lastWordOffset = lineWordCount ? visibleOffsetAt(lineBreak - 1) : lineVisibleOffset;
     processLine(std::move(block), lineVisibleOffset);
     return;
   }
@@ -1781,5 +1802,6 @@ void ParsedText::extractLine(const size_t breakIndex, const int pageWidth, const
     processLine(nullptr, lineVisibleOffset);
     return;
   }
+  block->lastWordOffset = lineWordCount ? visibleOffsetAt(lineBreak - 1) : lineVisibleOffset;
   processLine(std::move(block), lineVisibleOffset);
 }

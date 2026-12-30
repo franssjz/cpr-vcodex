@@ -82,8 +82,12 @@ struct PageTurnResult {
 // button-only boards.
 inline PageTurnResult detectPageTurn(const MappedInputManager& input) {
   const bool usePress = SETTINGS.longPressButtonBehavior == CrossPointSettings::LONG_PRESS_OFF;
-  const bool tiltNext = SETTINGS.tiltPageTurn != CrossPointSettings::TILT_OFF && halTiltSensor.wasTiltedForward();
-  const bool tiltPrev = SETTINGS.tiltPageTurn != CrossPointSettings::TILT_OFF && halTiltSensor.wasTiltedBack();
+  const bool enabled = SETTINGS.tiltPageTurn != CrossPointSettings::TILT_OFF;
+  const bool forward = enabled && halTiltSensor.wasTiltedForward();
+  const bool back = enabled && halTiltSensor.wasTiltedBack();
+  const bool nextOnly = SETTINGS.tiltPageTurn == CrossPointSettings::TILT_NEXT_ONLY;
+  const bool tiltNext = forward || (back && nextOnly);
+  const bool tiltPrev = back && !nextOnly;
   const bool swapFront = input.isNavDirectionSwapped();
   const auto prevButton = swapFront ? MappedInputManager::Button::Right : MappedInputManager::Button::Left;
   const auto nextButton = swapFront ? MappedInputManager::Button::Left : MappedInputManager::Button::Right;

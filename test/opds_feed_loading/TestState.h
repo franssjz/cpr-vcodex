@@ -13,6 +13,9 @@ struct FeedTestState {
   std::string username;
   std::string password;
   std::string destination;
+  int status = 0;
+  bool redirected = false;
+  bool oom = false;
   int downloadResult = 0;
   int downloadCalls = 0;
   int parserCreations = 0;

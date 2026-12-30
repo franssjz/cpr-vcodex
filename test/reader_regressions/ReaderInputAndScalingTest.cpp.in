@@ -1,0 +1,83 @@
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <cstdint>
+#include <utility>
+
+namespace {
+struct CrossPointSettings {
+  enum { TILT_OFF = 0, TILT_NORMAL = 1, TILT_INVERTED = 2, TILT_NEXT_ONLY = 3, LONG_PRESS_OFF = 0 };
+  enum class SHORT_PWRBTN { IGNORE, PAGE_TURN };
+  int tiltPageTurn = TILT_OFF;
+  int longPressButtonBehavior = LONG_PRESS_OFF;
+  SHORT_PWRBTN shortPwrBtn = SHORT_PWRBTN::IGNORE;
+} SETTINGS;
+struct Tilt {
+  bool forward = false;
+  bool back = false;
+  bool wasTiltedForward() { return std::exchange(forward, false); }
+  bool wasTiltedBack() { return std::exchange(back, false); }
+} halTiltSensor;
+constexpr unsigned long SKIP_HOLD_MS = 700;
+enum class HomeButtonAction { Ignore, NextPage };
+struct MappedInputManager {
+  enum class Button { Left, Right, PageBack, PageForward, Power, None };
+  Button pressed = Button::None;
+  bool isNavDirectionSwapped() const { return false; }
+  bool wasPressed(Button b) const { return pressed == b; }
+  bool wasReleased(Button) const { return false; }
+  bool wasLongPressed(Button, unsigned long) const { return false; }
+  HomeButtonAction homeButtonAction() const { return HomeButtonAction::Ignore; }
+};
+
+@DETECT_TURN@
+
+TEST(TiltPageTurn, BothDirectionsAdvanceOnceAndKeepPhysicalBack) {
+  SETTINGS.tiltPageTurn = CrossPointSettings::TILT_NEXT_ONLY;
+  for (auto event : {Tilt{true, false}, Tilt{false, true}, Tilt{true, true}}) {
+    halTiltSensor = event;
+    auto turn = detectPageTurn({});
+    EXPECT_TRUE(turn.next && turn.fromTilt && !turn.prev);
+    turn = detectPageTurn({});
+    EXPECT_FALSE(turn.next || turn.prev || turn.fromTilt);
+  }
+  const auto button = detectPageTurn({MappedInputManager::Button::PageBack});
+  EXPECT_TRUE(button.prev && !button.next && !button.fromTilt);
+}
+
+TEST(TiltPageTurn, ExistingModesRespectSensorDirectionOrIgnoreIt) {
+  for (int mode : {0, 1, 2}) {
+    SETTINGS.tiltPageTurn = mode;
+    halTiltSensor = {false, true};
+    const auto turn = detectPageTurn({});
+    EXPECT_EQ(turn.prev, mode != 0);
+    EXPECT_EQ(turn.fromTilt, mode != 0);
+    EXPECT_FALSE(turn.next);
+  }
+}
+
+TEST(JpegSampling, InteriorTapsStayInBlockAtRoundedScalesAndClippedEdges) {
+  constexpr int FP_SHIFT = 16;
+  for (int width = 1; width < 800; ++width) {
+    for (int dest : {width + 1, 480, 800, 1200}) {
+      if (width >= dest) continue;
+      const int invScaleFPX = (width << FP_SHIFT) / dest;
+      const int scale = (dest << FP_SHIFT) / width;
+      for (int blockX = 0; blockX < width; blockX += 8) {
+        const int srcXEnd = std::min(width, blockX + 8);
+        const int dstXStart = std::max(3, (blockX * scale) >> FP_SHIFT);
+        const int dstXEnd = std::min(800, srcXEnd == width ? dest : (srcXEnd * scale) >> FP_SHIFT);
+        if (dstXStart >= dstXEnd) continue;
+        @JPEG_RANGE@
+        ASSERT_LE(dstXStart, safeXStart);
+        ASSERT_LE(safeXStart, safeXEnd);
+        ASSERT_LE(safeXEnd, dstXEnd);
+        if (safeXStart < safeXEnd) {
+          ASSERT_GE(sourceX(safeXStart), blockX);
+          ASSERT_LT(sourceX(safeXEnd - 1) + 1, srcXEnd);
+        }
+      }
+    }
+  }
+}
+}  // namespace

@@ -89,7 +89,7 @@ bool isChapterStartXPath(const std::string& xpath) {
     return false;
   }
   size_t bodyContentStart = docBodyPos + strlen(kDocBody);
-  if (bodyContentStart == xpath.size()) {
+  if (bodyContentStart == xpath.size() || xpath.compare(bodyContentStart, std::string::npos, ".0") == 0) {
     return true;
   }
   if (xpath[bodyContentStart] != '/') {
@@ -887,13 +887,8 @@ CrossPointPosition ProgressMapper::toCrossPoint(const std::shared_ptr<Epub>& epu
   if (xpathSpine >= 0 && xpathSpine < spineCount) {
     result.spineIndex = xpathSpine;
     result.hasResolvedSpineIndex = true;
-  } else {
-    for (int i = 0; i < spineCount; i++) {
-      if (epub->getCumulativeSpineItemSize(i) >= targetBytes) {
-        result.spineIndex = i;
-        break;
-      }
-    }
+  } else if (const int found = epub->getSpineIndexForSize(targetBytes); found >= 0) {
+    result.spineIndex = found;
   }
 
   const size_t prevCum = (result.spineIndex > 0) ? epub->getCumulativeSpineItemSize(result.spineIndex - 1) : 0;

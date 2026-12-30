@@ -68,7 +68,16 @@ class CrossPointSettings {
     PROGRESS_BAR_THICK = 2,
     STATUS_BAR_PROGRESS_BAR_THICKNESS_COUNT
   };
-  enum STATUS_BAR_TITLE { BOOK_TITLE = 0, CHAPTER_TITLE = 1, HIDE_TITLE = 2, STATUS_BAR_TITLE_COUNT };
+  enum STATUS_BAR_TITLE {
+    BOOK_TITLE = 0,
+    CHAPTER_TITLE = 1,
+    HIDE_TITLE = 2,
+    BOOK_SPEED,
+    SESSION_SPEED,
+    CHAPTER_ETA,
+    BOOK_ETA,
+    STATUS_BAR_TITLE_COUNT
+  };
   enum XTC_STATUS_BAR_MODE {
     XTC_STATUS_BAR_HIDE = 0,
     XTC_STATUS_BAR_BOTTOM = 1,
@@ -213,6 +222,7 @@ class CrossPointSettings {
     TILT_NORMAL = 1,
     TILT_INVERTED = 2,
     TILT_NVERTED = TILT_INVERTED,  // upstream spelling
+    TILT_NEXT_ONLY = 3,
     TILT_PAGE_TURN_COUNT
   };
 
@@ -487,6 +497,10 @@ class CrossPointSettings {
   // Global dark mode / night mode (inverted output polarity). Upstream calls this
   // screenInverted; see the alias below.
   uint8_t darkMode = 0;
+  uint8_t nightSchedule = 0;
+  uint8_t nightStart = 22;
+  uint8_t nightEnd = 7;
+  uint8_t indexCharging = 0;
   uint8_t antiGhostingExperimental = 0;
   // Home/apps helpers
   uint8_t displayDay = 1;

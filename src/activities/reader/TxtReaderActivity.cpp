@@ -958,6 +958,7 @@ void TxtReaderActivity::renderStatusBar() const {
 }
 
 void TxtReaderActivity::saveProgress() const {
+  if (progressReadFailed) return;
   const uint8_t progressPercent =
       totalPages > 0 ? static_cast<uint8_t>(std::min(100, ((currentPage + 1) * 100) / totalPages)) : 0;
   READING_STATS.updateProgress(progressPercent, totalPages > 0 && currentPage + 1 >= totalPages, "", progressPercent);
@@ -979,29 +980,28 @@ void TxtReaderActivity::saveProgress() const {
 }
 
 void TxtReaderActivity::loadProgress() {
-  HalFile f;
   bool loadedFromLegacy = false;
   const std::string stableProgressPath = getStableProgressPath(stableBookId);
   const std::string legacyProgressPath = getLegacyProgressPath(*txt);
-  const std::string progressPath = (!stableProgressPath.empty() && Storage.exists(stableProgressPath.c_str()))
-                                       ? stableProgressPath
-                                       : legacyProgressPath;
-  if (progressPath == legacyProgressPath) {
-    loadedFromLegacy = !stableProgressPath.empty() && Storage.exists(legacyProgressPath.c_str());
+  uint8_t data[4];
+  const int dataSize =
+      ProgressFile::readRecord("TRS", stableProgressPath, legacyProgressPath, data, sizeof(data), loadedFromLegacy);
+  progressReadFailed = dataSize < 0;
+  if (progressReadFailed) {
+    LOG_ERR("TRS", "Progress unreadable; saves paused until reopen");
+    GUI.drawPopup(renderer, tr(STR_SAVE_PROGRESS_FAILED));
+    renderer.displayBuffer();
+    delay(1200);
   }
-  if (Storage.openFileForRead("TRS", progressPath, f)) {
-    uint8_t data[4];
-    if (f.read(data, 4) == 4) {
-      currentPage = data[0] + (data[1] << 8);
-      if (currentPage >= totalPages) {
-        currentPage = totalPages - 1;
-      }
-      if (currentPage < 0) {
-        currentPage = 0;
-      }
-      LOG_DBG("TRS", "Loaded progress: page %d/%d", currentPage, totalPages);
+  if (dataSize > 0) {
+    currentPage = data[0] + (data[1] << 8);
+    if (currentPage >= totalPages) {
+      currentPage = totalPages - 1;
     }
-    f.close();
+    if (currentPage < 0) {
+      currentPage = 0;
+    }
+    LOG_DBG("TRS", "Loaded progress: page %d/%d", currentPage, totalPages);
     if (loadedFromLegacy) {
       saveProgress();
     }

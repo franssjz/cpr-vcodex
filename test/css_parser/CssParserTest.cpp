@@ -166,6 +166,23 @@ TEST_F(CssParserTest, IncompleteInputMarksParsePartial) {
   }
 }
 
+TEST_F(CssParserTest, AutoResetsOnlyTheSpecifiedImageDimension) {
+  CssParser writer(cachePath());
+  ASSERT_EQ(loadCss(writer, "img { width: 75%; height: 2em; } .tall { height: AUTO !important; }"),
+            CssParser::ParseResult::Complete);
+  ASSERT_TRUE(writer.saveToCache(true));
+  CssParser reader(cachePath());
+  ASSERT_EQ(reader.loadFromCache(), CssParser::CacheLoadResult::Complete);
+  for (auto* parser : {&writer, &reader}) {
+    CssStyle style = parser->resolveStyle("img", "tall");
+    EXPECT_TRUE(style.hasImageWidth());
+    EXPECT_FALSE(style.hasImageHeight());
+    style.applyOver(CssParser::parseInlineStyle("width: auto; height: 50%"));
+    EXPECT_FALSE(style.hasImageWidth());
+    EXPECT_TRUE(style.hasImageHeight());
+  }
+}
+
 TEST_F(CssParserTest, CanonicalCacheRoundTripPreservesStyles) {
   CssParser writer(cachePath());
   ASSERT_EQ(loadCss(writer,

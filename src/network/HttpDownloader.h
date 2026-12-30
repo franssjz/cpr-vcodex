@@ -20,6 +20,12 @@ class HttpDownloader {
   using DataCallback = std::function<bool(const uint8_t* data, size_t len)>;
   using Header = std::pair<std::string, std::string>;
 
+  struct ResponseInfo {
+    int status = 0;
+    bool redirected = false;
+    bool outOfMemory = false;
+  };
+
   enum DownloadError {
     OK = 0,
     HTTP_ERROR,
@@ -69,5 +75,6 @@ class HttpDownloader {
   static DownloadError downloadToFile(const std::string& url, const std::string& destPath,
                                       ProgressCallback progress = nullptr, const bool* cancelFlag = nullptr,
                                       const std::string& username = "", const std::string& password = "",
-                                      const std::vector<Header>& headers = {}, bool downgradeRedirectsToHttp = false);
+                                      const std::vector<Header>& headers = {}, bool downgradeRedirectsToHttp = false,
+                                      ResponseInfo* response = nullptr);
 };

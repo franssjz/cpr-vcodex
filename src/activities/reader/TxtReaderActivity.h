@@ -44,6 +44,7 @@ class TxtReaderActivity final : public Activity {
   bool initialized = false;
   bool statusBarTemporarilyHidden = false;
   std::string stableBookId;
+  bool progressReadFailed = false;
   bool pendingForceFullRefresh = false;
   bool waitingForConfirmSecondClick = false;
   unsigned long firstConfirmClickMs = 0UL;

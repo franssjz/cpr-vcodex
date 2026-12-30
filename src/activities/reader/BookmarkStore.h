@@ -41,20 +41,24 @@ class BookmarkStore {
 
     bookmarks.clear();
     dirty = false;
+    readFailed = true;  // clear only for a new file or a complete read
 
     if (!storagePath.empty() && !Storage.exists(storagePath.c_str())) {
       const std::string backupPath = storagePath + ".bak";
       if (Storage.exists(backupPath.c_str())) {
-        Storage.rename(backupPath.c_str(), storagePath.c_str());
+        if (!Storage.rename(backupPath.c_str(), storagePath.c_str())) return;
       }
     }
 
     HalFile file;
     bool loadedLegacyPath = false;
     if (!Storage.openFileForRead("BKM", getFilePath(), file)) {
-      if (storagePath == legacyPath || legacyPath.empty() || !Storage.openFileForRead("BKM", legacyPath, file)) {
+      if (!storagePath.empty() && Storage.exists(storagePath.c_str())) return;
+      if (storagePath == legacyPath || legacyPath.empty() || !Storage.exists(legacyPath.c_str())) {
+        readFailed = false;
         return;
       }
+      if (!Storage.openFileForRead("BKM", legacyPath, file)) return;
       loadedLegacyPath = true;
     }
 
@@ -138,15 +142,19 @@ class BookmarkStore {
         }
       } else if (version >= 2) {
         uint8_t snippetLen = 0;
-        if (file.read(&snippetLen, 1) == 1 && snippetLen > 0) {
-          char buffer[MAX_SNIPPET_LEN + 1];
+        if (file.read(&snippetLen, 1) != 1) {
+          bookmarks.clear();
+          file.close();
+          return;
+        }
+        if (snippetLen > 0) {
           const uint8_t toRead = std::min(snippetLen, static_cast<uint8_t>(MAX_SNIPPET_LEN));
-          if (file.read(reinterpret_cast<uint8_t*>(buffer), toRead) == toRead) {
-            buffer[toRead] = '\0';
-            bookmark.snippet = buffer;
-          }
-          if (snippetLen > toRead) {
-            file.seekCur(snippetLen - toRead);
+          bookmark.snippet.resize(toRead);
+          if (file.read(reinterpret_cast<uint8_t*>(bookmark.snippet.data()), toRead) != toRead ||
+              (snippetLen > toRead && !file.seekCur(snippetLen - toRead))) {
+            bookmarks.clear();
+            file.close();
+            return;
           }
         }
       }
@@ -157,7 +165,8 @@ class BookmarkStore {
       bookmarks.push_back(bookmark);
     }
 
-    file.close();
+    if (!file.close()) return;
+    readFailed = false;
 
     if (loadedLegacyPath && !storagePath.empty()) {
       dirty = true;
@@ -166,7 +175,7 @@ class BookmarkStore {
   }
 
   void save() {
-    if (!dirty || storagePath.empty()) {
+    if (readFailed || !dirty || storagePath.empty()) {
       return;
     }
 
@@ -204,7 +213,7 @@ class BookmarkStore {
       ok = ok && writePodChecked(flags) && writePodChecked(bookmark.visibleTextOffset);
     }
 
-    ok = ok && file.close();
+    ok = file.close() && ok;
     if (!ok) {
       LOG_ERR("BKM", "Failed while writing bookmarks");
       Storage.remove(tempPath.c_str());
@@ -213,9 +222,7 @@ class BookmarkStore {
 
     const bool hadOriginal = Storage.exists(storagePath.c_str());
     if (hadOriginal) {
-      if (Storage.exists(backupPath.c_str())) {
-        Storage.remove(backupPath.c_str());
-      }
+      if (Storage.exists(backupPath.c_str()) && !Storage.remove(backupPath.c_str())) return;
       if (!Storage.rename(storagePath.c_str(), backupPath.c_str())) {
         LOG_ERR("BKM", "Failed to back up highlights");
         Storage.remove(tempPath.c_str());
@@ -225,7 +232,7 @@ class BookmarkStore {
     if (!Storage.rename(tempPath.c_str(), storagePath.c_str())) {
       LOG_ERR("BKM", "Failed to replace highlights");
       if (hadOriginal) {
-        Storage.rename(backupPath.c_str(), storagePath.c_str());
+        if (!Storage.rename(backupPath.c_str(), storagePath.c_str())) return;
       }
       Storage.remove(tempPath.c_str());
       return;
@@ -239,6 +246,7 @@ class BookmarkStore {
 
   bool toggle(const uint16_t spineIndex, const uint16_t pageNumber, const std::string& snippet = "",
               const std::optional<uint32_t> visibleTextOffset = std::nullopt) {
+    if (readFailed) return false;
     auto it = find(spineIndex, pageNumber, visibleTextOffset);
     if (it != bookmarks.end()) {
       bookmarks.erase(it);
@@ -261,7 +269,7 @@ class BookmarkStore {
   bool addTextHighlight(const uint16_t spineIndex, const uint16_t pageNumber, const uint16_t endPageNumber,
                         const uint16_t startWordIndex, const uint16_t endWordIndex, const std::string& text,
                         const std::optional<uint32_t> visibleTextOffset = std::nullopt) {
-    if (text.empty() || bookmarks.size() >= MAX_ITEMS) {
+    if (readFailed || text.empty() || bookmarks.size() >= MAX_ITEMS) {
       return false;
     }
     const auto duplicate = std::find_if(bookmarks.begin(), bookmarks.end(), [&](const Bookmark& item) {
@@ -353,6 +361,7 @@ class BookmarkStore {
   std::string storagePath;
   std::string legacyPath;
   bool dirty = false;
+  bool readFailed = false;
 
   [[nodiscard]] std::string getFilePath() const { return storagePath; }
 

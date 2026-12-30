@@ -127,6 +127,9 @@
       // A null mount loads everything: the headless runner page hosts all
       // plugins so any registered action can execute there.
       if (mount && (p.mount || 'settings') !== mount) continue;
+      if (mount === 'files' && typeof ensureJSZip === 'function') {
+        try { await ensureJSZip(); } catch (error) { console.warn(error); }
+      }
       const container = document.createElement('div');
       container.className = 'card';
       container.id = 'plugin-' + p.name;

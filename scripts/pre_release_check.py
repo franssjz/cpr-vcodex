@@ -115,6 +115,8 @@ def get_base_version(project_dir: Path) -> str:
 
 
 def parse_release_tag(tag: str, base_version: str) -> int:
+    if tag == f"{base_version}-cpr-vcodex" and base_version == "2.1.0":
+        return 0
     match = re.fullmatch(rf"{re.escape(base_version)}\.(\d+)-cpr-vcodex", tag)
     if not match:
         fail(f"Tag must match {base_version}.<release>-cpr-vcodex, got {tag!r}")
@@ -248,7 +250,7 @@ def validate_artifacts(
         fail(f"Missing packaged {target.env} metadata artifact: {metadata_path}")
 
     metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
-    expected_version = f"{base_version}.{release_seq}"
+    expected_version = base_version if release_seq == 0 else f"{base_version}.{release_seq}"
     checks = {
         "artifactName": f"{stem}.bin",
         "environment": target.env,

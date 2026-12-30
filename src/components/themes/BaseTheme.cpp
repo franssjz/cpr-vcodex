@@ -1071,6 +1071,7 @@ void BaseTheme::drawStatusBar(GfxRenderer& renderer, const float bookProgress, c
   if (sb.showBookProgressPercent || sb.showChapterPageCount) {
     // Right aligned text for progress counter
     char progressStr[32];
+    const int bookPercent = static_cast<int>(bookProgress + 0.5f);
 
     // Draw the estimate marker separately so it can use the next UI font size.
     const bool stable = SETTINGS.stablePageNumbers && referencePageCount > 0;
@@ -1079,9 +1080,9 @@ void BaseTheme::drawStatusBar(GfxRenderer& renderer, const float bookProgress, c
     const bool showEstimate = pageCountEstimated && sb.showChapterPageCount && !stable;
 
     if (sb.showBookProgressPercent && sb.showChapterPageCount) {
-      snprintf(progressStr, sizeof(progressStr), "%d/%d  %.0f%%", displayPage, displayCount, bookProgress);
+      snprintf(progressStr, sizeof(progressStr), "%d/%d  %d%%", displayPage, displayCount, bookPercent);
     } else if (sb.showBookProgressPercent) {
-      snprintf(progressStr, sizeof(progressStr), "%.0f%%", bookProgress);
+      snprintf(progressStr, sizeof(progressStr), "%d%%", bookPercent);
     } else {
       snprintf(progressStr, sizeof(progressStr), "%d/%d", displayPage, displayCount);
     }

@@ -182,7 +182,9 @@ class ChapterHtmlSlimParser {
   // Anchor-to-page mapping: tracks which page each HTML id attribute lands on
   int completedPageCount = 0;
   std::deque<std::pair<std::string, uint16_t>> anchorData;
-  std::string pendingAnchorId;          // deferred until after previous text block is flushed
+  // Bind IDs after pagination, including words split by the line breaker.
+  std::deque<std::pair<std::string, uint32_t>> pendingAnchors;
+  void resolveAnchorsThrough(uint32_t offset);
   std::vector<std::string> tocAnchors;  // the list of anchors that are TOC chapter boundaries
   std::vector<std::string> referencedAnchors;
   int xpathBodyDepth = -1;
@@ -205,7 +207,7 @@ class ChapterHtmlSlimParser {
   uint8_t currentFootnoteLinkId = 0;  // ParsedText link target id for the open internal link
   FootnoteEntry currentFootnote = {};
   int currentFootnoteLinkTextLen = 0;
-  std::vector<std::pair<int, FootnoteEntry>> pendingFootnotes;  // <wordIndex, entry>
+  std::vector<std::pair<int, FootnoteEntry>> pendingFootnotes;  // <link id, entry>
   int wordsExtractedInBlock = 0;
   // Latched when a ParsedText could not be created (OOM). Together with
   // ParsedText::hadDroppedWords() this turns layout OOM into ParseStatus::Error

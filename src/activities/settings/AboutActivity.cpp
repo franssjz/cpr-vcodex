@@ -4,12 +4,15 @@
 #include <GfxRenderer.h>
 #include <HalClock.h>
 #include <HalFrontlight.h>
+#include <HalStorage.h>
 #include <HalTiltSensor.h>
+#include <I18n.h>
 #include <esp_mac.h>
 
 #include <cstdio>
 
 #include "MappedInputManager.h"
+#include "activities/RenderLock.h"
 #include "components/UITheme.h"
 #include "version.h"
 
@@ -28,6 +31,11 @@ enum MenuItem {
   ITEM_RTC,
   ITEM_IMU,
   ITEM_MAC,
+  ITEM_SD_TOTAL,
+  ITEM_SD_USED,
+  ITEM_SD_FREE,
+  ITEM_RAM_FREE,
+  ITEM_RAM_BLOCK,
 };
 
 // Deliberately hardcoded English, exempt from the tr() rule: support reads
@@ -104,6 +112,14 @@ void AboutActivity::onEnter() {
   snprintf(buf, sizeof(buf), "%u MB", static_cast<unsigned>(ESP.getFlashChipSize() / (1024u * 1024u)));
   rowValues_[ITEM_FLASH] = buf;
   rowValues_[ITEM_DISPLAY] = displayControllerName(BoardConfig::ACTIVE.displayController);
+#ifndef SIMULATOR
+  if (const char* controller = display.getControllerName(); controller && *controller) {
+    rowValues_[ITEM_DISPLAY] = controller;
+    if (const char* panel = display.getPanelName(); panel && *panel && strcmp(controller, panel) != 0) {
+      rowValues_[ITEM_DISPLAY] += std::string(" / ") + panel;
+    }
+  }
+#endif
   snprintf(buf, sizeof(buf), "%ux%u", static_cast<unsigned>(BoardConfig::ACTIVE.displayWidth),
            static_cast<unsigned>(BoardConfig::ACTIVE.displayHeight));
   rowValues_[ITEM_RESOLUTION] = buf;
@@ -116,6 +132,31 @@ void AboutActivity::onEnter() {
   esp_read_mac(mac, ESP_MAC_WIFI_STA);
   snprintf(buf, sizeof(buf), "%02X:%02X:%02X:%02X:%02X:%02X", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
   rowValues_[ITEM_MAC] = buf;
+  rowItems_[ITEM_SD_TOTAL].label = tr(STR_SD_TOTAL);
+  rowItems_[ITEM_SD_USED].label = tr(STR_SD_USED);
+  rowItems_[ITEM_SD_FREE].label = tr(STR_SD_FREE);
+  rowItems_[ITEM_RAM_FREE].label = tr(STR_RAM_FREE);
+  rowItems_[ITEM_RAM_BLOCK].label = tr(STR_RAM_BLOCK);
+  auto sizeLabel = [&](uint64_t bytes, unsigned shift) {
+    snprintf(buf, sizeof(buf), "%u %s", static_cast<unsigned>(bytes >> shift), shift == 10 ? "KiB" : "MiB");
+    return std::string(buf);
+  };
+  rowValues_[ITEM_RAM_FREE] = sizeLabel(ESP.getFreeHeap(), 10);
+  rowValues_[ITEM_RAM_BLOCK] = sizeLabel(ESP.getMaxAllocHeap(), 10);
+  rowValues_[ITEM_SD_TOTAL] = rowValues_[ITEM_SD_USED] = rowValues_[ITEM_SD_FREE] = "-";
+#ifndef SIMULATOR
+  {
+    RenderLock lock;
+    GUI.drawPopup(renderer, tr(STR_LOADING_POPUP));
+  }
+  const auto total = Storage.sdTotalBytes();
+  uint64_t used = 0;
+  if (total) rowValues_[ITEM_SD_TOTAL] = sizeLabel(total, 20);
+  if (total && Storage.sdUsedBytes(used) && used <= total) {
+    rowValues_[ITEM_SD_USED] = sizeLabel(used, 20);
+    rowValues_[ITEM_SD_FREE] = sizeLabel(total - used, 20);
+  }
+#endif
 }
 
 void AboutActivity::buildScreen(UiScreen& screen) {

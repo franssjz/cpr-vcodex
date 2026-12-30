@@ -18,8 +18,8 @@ DEFAULT_REPO = "franssjz/cpr-vcodex"
 # Historic name kept for callers that still import it; it is the C3 slot size.
 APP_PARTITION_SIZE = 6_553_600
 MIN_FIRMWARE_SIZE = 1_000_000
-VERSION_RE = re.compile(r"\b\d+\.\d+\.\d+\.\d+(?:[.-][0-9A-Za-z]+)?-[0-9A-Za-z._-]*cpr-vcodex\b")
-FIRMWARE_TAG_RE = re.compile(r"^\d+\.\d+\.\d+\.\d+(?:[.-][0-9A-Za-z]+)?-cpr-vcodex$")
+VERSION_RE = re.compile(r"\b(?:2\.1\.0|\d+\.\d+\.\d+\.\d+)(?:[.-][0-9A-Za-z]+)?-[0-9A-Za-z._-]*cpr-vcodex\b")
+FIRMWARE_TAG_RE = re.compile(r"^(?:2\.1\.0|\d+\.\d+\.\d+\.\d+)(?:[.-][0-9A-Za-z]+)?-cpr-vcodex$")
 # Release asset URLs retain suffix awareness so old X4 Pro links are not ever
 # rewritten to the C3 image while X4 Pro distribution is withdrawn.
 DOWNLOAD_URL_RE = re.compile(
@@ -178,6 +178,8 @@ def firmware_tag_sort_key(tag: str) -> tuple[int, int, int, int, int, str] | Non
         return None
 
     prefix = tag.removesuffix("-cpr-vcodex")
+    if prefix == "2.1.0":
+        return (2, 1, 0, 0, 1, tag)
     match = FIRMWARE_VERSION_PREFIX_RE.match(prefix)
     if not match:
         return None

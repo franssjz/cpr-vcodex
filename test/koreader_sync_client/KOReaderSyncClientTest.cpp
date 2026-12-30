@@ -43,6 +43,17 @@ class KOReaderSyncDiagnostics : public ::testing::Test {
   void TearDown() override { KOReaderSyncClient::endPersistentSession(); }
 };
 
+TEST_F(KOReaderSyncDiagnostics, NormalizesIndexedBodiesForBothSyncFormats) {
+  KOREADER_STORE.rich = true;
+  reply.body = R"({"progress":"/body[1]/DocFragment[2]/body[1].0",)"
+               R"("position":{"xpath":"/body[1]/DocFragment[2]/body[1]/p[1]"}})";
+  KOReaderProgress result{};
+  ASSERT_EQ(KOReaderSyncClient::getProgress("book", result), KOReaderSyncClient::OK);
+  EXPECT_EQ(result.progress, "/body/DocFragment[2]/body.0");
+  ASSERT_TRUE(result.position.has_value());
+  EXPECT_EQ(result.position->xpath, "/body/DocFragment[2]/body/p[1]");
+}
+
 TEST_F(KOReaderSyncDiagnostics, EveryOperationMarksExplicit22516BytePreflightRejectionRecoverable) {
   contiguousHeap = 22516;
   for (const auto operation : operations) {
@@ -229,3 +240,16 @@ TEST_F(KOReaderSyncDiagnostics, ClosingPersistentSessionDoesNotDiscardFailureEvi
   EXPECT_FALSE(KOReaderSyncClient::canRecoverFromLowMemory());
 }
 }  // namespace
+
+TEST_F(KOReaderSyncDiagnostics, AcceptsPercentageWithoutLocatorButNeverInventsZero) {
+  KOReaderProgress result{};
+  reply.body = R"({"percentage":0.42})";
+  ASSERT_EQ(KOReaderSyncClient::getProgress("book", result), KOReaderSyncClient::OK);
+  EXPECT_NE(requestUrls.back().find("?position_kinds=locator,percentage"), std::string::npos);
+  EXPECT_TRUE(result.progress.empty());
+  EXPECT_FLOAT_EQ(result.percentage, 0.42f);
+  reply.body = "{}";
+  EXPECT_EQ(KOReaderSyncClient::getProgress("book", result), KOReaderSyncClient::NOT_FOUND);
+  reply.body = R"({"percentage":1.5})";
+  EXPECT_EQ(KOReaderSyncClient::getProgress("book", result), KOReaderSyncClient::INVALID_RESPONSE);
+}

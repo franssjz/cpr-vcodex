@@ -8,12 +8,14 @@
 #include <HalDisplay.h>
 #include <HalFrontlight.h>
 #include <HalGPIO.h>
+#include <HalPowerManager.h>
 #include <HalStorage.h>
 #include <I18n.h>
 #include <Logging.h>
 #include <Memory.h>
 #include <MemoryBudget.h>
 #include <TrustedTime.h>
+#include <Utf8.h>
 #include <WiFi.h>
 #include <esp_system.h>
 
@@ -62,6 +64,7 @@
 #include "util/BookIdentity.h"
 #include "util/ButtonNavigator.h"
 #include "util/CompletedBookMover.h"
+#include "util/ReadingStatsAnalytics.h"
 #include "util/ScreenshotUtil.h"
 #include "util/TaskWatchdog.h"
 
@@ -240,6 +243,33 @@ bool hasEmSpacePrefix(const char* text) {
          static_cast<unsigned char>(text[2]) == 0x83;
 }
 
+// Adapted from CrossInk. Count the already decoded page once, outside
+// grayscale passes. A layout-inserted hyphen joins adjacent line fragments.
+ReadingSpeedPageWords pagePaceWords(const Page& page, bool continuation) {
+  ReadingSpeedWordCounter count(continuation);
+  for (const auto& el : page.elements) {
+    if (!el) continue;
+    if (el->getTag() == TAG_PageTableFragment) return {};
+    if (el->getTag() != TAG_PageLine) continue;
+    const auto* line = static_cast<const PageLine&>(*el).getBlock();
+    if (!line) continue;
+    count.beginLine();
+    for (uint16_t i = 0; i < line->wordCount(); ++i) {
+      auto text = reinterpret_cast<const unsigned char*>(line->wordText(i));
+      bool word = false;
+      while (*text) {
+        const auto cp = utf8NextCodepoint(&text);
+        if (readingSpeedNeedsSegmentation(cp)) return {};
+        if ((cp >= '0' && cp <= '9') || (cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z') ||
+            (cp >= 0xc0 && !(cp >= 0x2000 && cp < 0x2070)))
+          word = true;
+      }
+      count.addToken(i > 0 && !line->wordJoinsPrevious(i), word, line->wordEndsWithInsertedHyphen(i));
+    }
+  }
+  return count.result();
+}
+
 // A cursor over one or two pages, with no word array or truncated word count.
 // Matching usually visits words in order; rewind only for overlapping starts.
 class HighlightPageWords {
@@ -408,37 +438,36 @@ void EpubReaderActivity::onEnter() {
     }
   }
 
-  HalFile f;
-  bool loadedProgress = false;
   bool loadedFromLegacy = false;
   const std::string stableProgressPath = getStableProgressPath(stableBookId);
   const std::string legacyProgressPath = getLegacyProgressPath(*epub);
-  const std::string progressPath = (!stableProgressPath.empty() && Storage.exists(stableProgressPath.c_str()))
-                                       ? stableProgressPath
-                                       : legacyProgressPath;
-  if (progressPath == legacyProgressPath) {
-    loadedFromLegacy = !stableProgressPath.empty() && Storage.exists(legacyProgressPath.c_str());
+  uint8_t data[10];
+  const int dataSize =
+      ProgressFile::readRecord("ERS", stableProgressPath, legacyProgressPath, data, sizeof(data), loadedFromLegacy);
+  progressReadFailed = dataSize < 0;
+  if (progressReadFailed) {
+    LOG_ERR("ERS", "Progress unreadable; saves paused until reopen");
+    RenderLock lock(*this);
+    GUI.drawPopup(renderer, tr(STR_SAVE_PROGRESS_FAILED));
+    renderer.displayBuffer();
+    delay(1200);
   }
-  if (Storage.openFileForRead("ERS", progressPath, f)) {
-    uint8_t data[10];
-    const int dataSize = f.read(data, sizeof(data));
-    if (dataSize == 4 || dataSize == 6 || dataSize == 10) {
-      currentSpineIndex = data[0] + (data[1] << 8);
-      nextPageNumber = data[2] + (data[3] << 8);
-      if (nextPageNumber == UINT16_MAX) {
-        LOG_DBG("ERS", "Ignoring stale last-page sentinel from progress cache");
-        nextPageNumber = 0;
-      }
-      const int spineCount = epub->getSpineItemsCount();
-      if (spineCount > 0 && currentSpineIndex >= spineCount) {
-        LOG_DBG("ERS", "Ignoring stale end-book spine index from progress cache: %d", currentSpineIndex);
-        currentSpineIndex = spineCount - 1;
-        nextPageNumber = 0;
-      }
-      cachedSpineIndex = currentSpineIndex;
-      loadedProgress = true;
-      LOG_DBG("ERS", "Loaded cache: %d, %d", currentSpineIndex, nextPageNumber);
+  const bool loadedProgress = dataSize > 0;
+  if (loadedProgress) {
+    currentSpineIndex = data[0] + (data[1] << 8);
+    nextPageNumber = data[2] + (data[3] << 8);
+    if (nextPageNumber == UINT16_MAX) {
+      LOG_DBG("ERS", "Ignoring stale last-page sentinel from progress cache");
+      nextPageNumber = 0;
     }
+    const int spineCount = epub->getSpineItemsCount();
+    if (spineCount > 0 && currentSpineIndex >= spineCount) {
+      LOG_DBG("ERS", "Ignoring stale end-book spine index from progress cache: %d", currentSpineIndex);
+      currentSpineIndex = spineCount - 1;
+      nextPageNumber = 0;
+    }
+    cachedSpineIndex = currentSpineIndex;
+    LOG_DBG("ERS", "Loaded cache: %d, %d", currentSpineIndex, nextPageNumber);
     if (dataSize >= 6) {
       cachedChapterTotalPageCount = data[4] + (data[5] << 8);
     }
@@ -446,7 +475,6 @@ void EpubReaderActivity::onEnter() {
       cachedVisibleTextOffset = static_cast<uint32_t>(data[6]) | (static_cast<uint32_t>(data[7]) << 8) |
                                 (static_cast<uint32_t>(data[8]) << 16) | (static_cast<uint32_t>(data[9]) << 24);
     }
-    f.close();
     if (loadedFromLegacy) {
       if (!stableProgressPath.empty()) BookIdentity::ensureStableDataDir(stableBookId);
       writeReaderProgressFile(stableProgressPath.empty() ? legacyProgressPath : stableProgressPath, currentSpineIndex,
@@ -917,6 +945,7 @@ void EpubReaderActivity::loop() {
       idlePrewarmPage = section->currentPage;
       const int nextPage = section->currentPage + 1;
       if (nextPage < static_cast<int>(section->pageCount)) {
+        HalPowerManager::Lock powerLock;
         if (const auto p = section->loadPage(nextPage)) {
           if (auto* fcm = renderer.getFontCacheManager()) {
             const auto t0 = millis();
@@ -1414,19 +1443,9 @@ void EpubReaderActivity::jumpToPercent(int percent) {
     return;
   }
 
-  int targetSpineIndex = spineCount - 1;
-  size_t prevCumulative = 0;
-
-  for (int i = 0; i < spineCount; i++) {
-    const size_t cumulative = epub->getCumulativeSpineItemSize(i);
-    if (targetSize <= cumulative) {
-      // Found the spine item containing the absolute position.
-      targetSpineIndex = i;
-      prevCumulative = (i > 0) ? epub->getCumulativeSpineItemSize(i - 1) : 0;
-      break;
-    }
-  }
-
+  const int targetSpineIndex = epub->getSpineIndexForSize(targetSize);
+  if (targetSpineIndex < 0) return;
+  const size_t prevCumulative = targetSpineIndex ? epub->getCumulativeSpineItemSize(targetSpineIndex - 1) : 0;
   const size_t cumulative = epub->getCumulativeSpineItemSize(targetSpineIndex);
   const size_t spineSize = (cumulative > prevCumulative) ? (cumulative - prevCumulative) : 0;
   // Store a normalized position within the spine so it can be applied once loaded.
@@ -1938,7 +1957,7 @@ void EpubReaderActivity::toggleAutoPageTurn(const uint8_t selectedPageTurnOption
 }
 
 bool EpubReaderActivity::tryAutoPushOnClose() {
-  if (!SETTINGS.koSyncAutoPushOnClose || !KOREADER_STORE.hasCredentials() || !epub || !section) {
+  if (progressReadFailed || !SETTINGS.koSyncAutoPushOnClose || !KOREADER_STORE.hasCredentials() || !epub || !section) {
     return false;
   }
 
@@ -2002,55 +2021,46 @@ void EpubReaderActivity::markCurrentBookAsFinished() {
 }
 
 void EpubReaderActivity::pageTurn(bool isForwardTurn) {
-  if (!section) {
-    nextPageNumber = 0;
-    requestUpdate();
-    return;
-  }
-
   READING_STATS.noteActivity();
-  // Once the user turns a page, that position is authoritative. Do not let a
-  // delayed pagination completion restore the session-start page afterward.
   {
+    // Keep page identity, cache ownership and the sample in one render transaction.
     RenderLock lock(*this);
-    clearDeferredReposition();
-  }
-  invalidateCurrentOverlayPageCache();
-  const int oldSpineIndex = currentSpineIndex;
-  const int oldPage = section ? section->currentPage : nextPageNumber;
-
-  if (isForwardTurn) {
-    if (section->currentPage < section->pageCount - 1 || section->isBuilding() || section->isPartial()) {
-      section->currentPage++;
+    if (!section) {
+      nextPageNumber = 0;
     } else {
-      // We don't want to delete the section mid-render, so grab the semaphore
-      {
-        RenderLock lock(*this);
-        nextPageNumber = 0;
-        currentSpineIndex++;
-        section.reset();
-      }
-    }
-  } else {
-    if (section->currentPage > 0) {
-      section->currentPage--;
-    } else if (currentSpineIndex > 0) {
-      // We don't want to delete the section mid-render, so grab the semaphore
-      {
-        RenderLock lock(*this);
+      clearDeferredReposition();
+      invalidateCurrentOverlayPageCache();
+      const int oldSpine = currentSpineIndex;
+      const int oldPage = section->currentPage;
+      if (isForwardTurn) {
+        if (oldPage < section->pageCount - 1 || section->isBuilding() || section->isPartial()) {
+          ++section->currentPage;
+        } else {
+          nextPageNumber = 0;
+          ++currentSpineIndex;
+          section.reset();
+        }
+      } else if (oldPage > 0) {
+        --section->currentPage;
+      } else if (currentSpineIndex > 0) {
         nextPageNumber = UINT16_MAX;
-        currentSpineIndex--;
+        --currentSpineIndex;
         section.reset();
       }
+      const bool moved = currentSpineIndex != oldSpine || (section && section->currentPage != oldPage);
+      pluginSession.noteTurn(isForwardTurn, moved);
+      if (moved) {
+        sessionProgressTouched = true;
+        const bool sampling = isForwardTurn && !automaticPageTurnActive && !footnoteDepth && paceWords &&
+                              oldSpine == paceSpine && oldPage == pacePage;
+        const auto now = READING_STATS.sessionReadingMs();
+        if (sampling && now > paceStartMs && now - paceStartMs <= 180000) {
+          READING_STATS.recordPagePace(paceWords, static_cast<uint32_t>((now - paceStartMs) / 1000));
+        }
+        continuesPaceWord = sampling && paceHyphen && oldSpine == currentSpineIndex;
+        paceWords = 0;
+      }
     }
-  }
-  const int newPage = section ? section->currentPage : nextPageNumber;
-  {
-    RenderLock lock(*this);
-    pluginSession.noteTurn(isForwardTurn, currentSpineIndex != oldSpineIndex || newPage != oldPage);
-  }
-  if (currentSpineIndex != oldSpineIndex || newPage != oldPage) {
-    sessionProgressTouched = true;
   }
   lastPageTurnTime = millis();
   requestUpdate();
@@ -2084,6 +2094,9 @@ bool EpubReaderActivity::backgroundBuildWanted() const {
 
 // TODO: Failure handling
 void EpubReaderActivity::render(RenderLock&& lock) {
+  // Free the previous BW snapshot before layout allocates its chapter buffers.
+  settleOverlayRefresh();
+  discardOverlayPage();
   currentPageLinks.clear();
   if (!epub) {
     return;
@@ -2413,6 +2426,20 @@ void EpubReaderActivity::render(RenderLock&& lock) {
     auto page = std::shared_ptr<Page>(std::move(loadedPage));
 
     currentPageVisibleOffset = page->visibleTextOffset;
+    const bool samePage = paceWords && currentSpineIndex == paceSpine && section->currentPage == pacePage &&
+                          currentPageVisibleOffset == paceOffset && !footnoteDepth;
+    if (!samePage) {
+      paceOffset = currentPageVisibleOffset;
+      paceContinued = continuesPaceWord;
+    }
+    const auto measured = !footnoteDepth && readingSpeedHasWordBoundaries(epub->getLanguage())
+                              ? pagePaceWords(*page, paceContinued)
+                              : ReadingSpeedPageWords{};
+    paceWords = measured.words;
+    paceHyphen = measured.endsWithInsertedHyphen;
+    paceSpine = currentSpineIndex;
+    pacePage = section->currentPage;
+    continuesPaceWord = false;
     // Collect footnotes and tappable links from the loaded page
     currentPageFootnotes = std::move(page->footnotes);
     currentPageLinks = std::move(page->links);
@@ -2420,15 +2447,11 @@ void EpubReaderActivity::render(RenderLock&& lock) {
     currentPageLinkMarginTop = orientedMarginTop;
     cacheCurrentPageForOverlay(page, orientedMarginLeft, orientedMarginTop);
 
-    // The overlay and the non-tiled grayscale renderer share the renderer's
-    // single stored-BW slot. Release the old page snapshot before
-    // renderContents() needs that slot; the overlay re-snapshots below.
-    discardOverlayPage();
-
     const auto start = millis();
     renderContents(page, orientedMarginTop, orientedMarginRight, orientedMarginBottom, orientedMarginLeft);
     LOG_DBG("ERS", "Rendered page in %dms", millis() - start);
     lastRenderCompleteMs = millis();
+    if (!samePage) paceStartMs = READING_STATS.sessionReadingMs();
     pluginSession.rendered(getProgressBasisPoints());
   }
   // Menus, screenshots and overlays can request a render without moving the
@@ -2462,6 +2485,7 @@ void EpubReaderActivity::render(RenderLock&& lock) {
 }
 
 bool EpubReaderActivity::saveProgress(int spineIndex, int currentPage, int pageCount) {
+  if (progressReadFailed) return false;
   if (!epub) return false;
   int progressPercent = 0;
   if (epub->getBookSize() > 0 && pageCount > 0) {
@@ -3135,6 +3159,27 @@ void EpubReaderActivity::renderStatusBar() const {
 
   } else if (sb.titleMode == CrossPointSettings::STATUS_BAR_TITLE::BOOK_TITLE) {
     title = epub->getTitle();
+  } else if (sb.titleMode >= CrossPointSettings::BOOK_SPEED) {
+    const auto pace = READING_STATS.activePace(sb.titleMode == CrossPointSettings::SESSION_SPEED);
+    title = "--";
+    if (sb.titleMode == CrossPointSettings::BOOK_SPEED || sb.titleMode == CrossPointSettings::SESSION_SPEED) {
+      const auto speed = pace.wordsPerMinute();
+      if (speed) title = std::to_string(speed) + " " + tr(STR_WPM);
+    } else {
+      const bool chapter = sb.titleMode == CrossPointSettings::CHAPTER_ETA;
+      if (chapter && pageCount >= currentPage) {
+        const auto minutes = pace.remainingMinutes(static_cast<uint32_t>(pageCount - currentPage + 1));
+        if (minutes) title = "~" + std::to_string(minutes) + " min";
+      } else if (!chapter && bookProgress > 0 && bookProgress <= 100) {
+        const auto* book = READING_STATS.findBook(!stableBookId.empty() ? stableBookId : epub->getPath());
+        if (book) {
+          const auto percent = std::min(book->completed ? 100 : 99, static_cast<int>(bookProgress + 0.5f));
+          const auto remaining = estimatedBookRemainingMs(book->totalReadingMs, percent);
+          if (remaining) title = "~" + ReadingStatsAnalytics::formatDurationHm(remaining);
+          if (percent == 100) title = tr(STR_DONE);
+        }
+      }
+    }
   }
 
   uint32_t referencePage = 0;
@@ -4087,6 +4132,7 @@ CrossPointPosition EpubReaderActivity::getCurrentPosition() const {
 }
 
 void EpubReaderActivity::launchKOReaderSync(const SyncLaunchMode mode) {
+  if (progressReadFailed) return;
   if (!epub) {
     return;
   }

@@ -8,6 +8,7 @@
 
 #include "CrossPointSettings.h"
 #include "ReadingSessionLog.h"
+#include "activities/reader/BookReadingSpeed.h"
 
 inline uint64_t getDailyReadingGoalMs() { return SETTINGS.getDailyGoalMs(); }
 
@@ -28,6 +29,7 @@ struct ReadingBookStats {
   uint64_t totalReadingMs = 0;
   uint32_t sessions = 0;
   uint32_t lastSessionMs = 0;
+  BookReadingSpeed pace;
   uint32_t firstReadAt = 0;
   uint32_t lastReadAt = 0;
   uint32_t completedAt = 0;
@@ -78,6 +80,7 @@ class ReadingStatsStore {
     size_t bookIndex = 0;
     unsigned long lastInteractionMs = 0;
     uint64_t accumulatedMs = 0;
+    BookReadingSpeed pace;
     uint8_t startProgressPercent = 0;
     bool startCompleted = false;
   };
@@ -146,6 +149,9 @@ class ReadingStatsStore {
                     uint8_t chapterProgressPercent = 0);
   void noteActivity();
   void tickActiveSession();
+  void recordPagePace(uint32_t words, uint32_t seconds);
+  BookReadingSpeed activePace(bool sessionOnly) const;
+  uint64_t sessionReadingMs() const;
   void resumeSession();
   void pauseSession();
   void updateProgress(uint8_t progressPercent, bool completed = false, const std::string& chapterTitle = "",

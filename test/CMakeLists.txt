@@ -31,7 +31,7 @@ add_library(expat STATIC
   ${REPO_ROOT}/lib/expat/xmltok.c
 )
 target_include_directories(expat PUBLIC ${REPO_ROOT}/lib/expat)
-target_compile_definitions(expat PUBLIC XML_STATIC XML_GE=0 XML_CONTEXT_BYTES=1024)
+target_compile_definitions(expat PUBLIC XML_STATIC XML_GE=0 XML_CONTEXT_BYTES=0)
 add_library(EXPAT::EXPAT ALIAS expat)
 
 add_library(crosspoint_test_common INTERFACE)
@@ -79,9 +79,12 @@ add_subdirectory(progress_comparison)
 add_subdirectory(font_cache_manager)
 add_subdirectory(css_parser)
 add_subdirectory(chapter_html_slim_parser)
+add_subdirectory(book_metadata_cache)
 add_subdirectory(korean_line_breaking)
 add_subdirectory(ligature_guard)
 add_subdirectory(page_link)
+add_subdirectory(zip_file)
+add_subdirectory(scaled_glyph)
 
 # Fork (CPR-vCodex) suites
 add_subdirectory(reader_position)
@@ -90,6 +93,12 @@ add_subdirectory(stable_page_numbers)
 add_subdirectory(language_settings)
 add_subdirectory(ota_update)
 add_subdirectory(jpegdec)
+
+find_program(NODE_EXECUTABLE NAMES node)
+if(NODE_EXECUTABLE)
+  add_test(NAME stats_editor_pace
+    COMMAND ${NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/reader_regressions/StatsEditorPaceTest.cjs)
+endif()
 
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
@@ -146,4 +155,17 @@ add_subdirectory(koreader_sync_recovery)
 add_subdirectory(koreader_recovery)
 add_subdirectory(koreader_sync_client)
 add_subdirectory(opds_feed_loading)
+add_subdirectory(opds_feed_error)
 add_subdirectory(opds_parser_recovery)
+
+add_subdirectory(font_manifest_reader)
+add_executable(CoverCacheWriterTest cover_cache_writer/CoverCacheWriterTest.cpp)
+target_include_directories(CoverCacheWriterTest PRIVATE cover_cache_writer/stubs chapter_html_slim_parser/stubs
+  ${REPO_ROOT}/lib/FsHelpers)
+target_compile_options(CoverCacheWriterTest PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/UNDEBUG> $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>)
+add_test(NAME CoverCacheWriterTest COMMAND CoverCacheWriterTest)
+
+add_executable(XtcDepthTest xtc/XtcDepthTest.cpp ${REPO_ROOT}/lib/Xtc/Xtc/XtcParser.cpp)
+target_include_directories(XtcDepthTest PRIVATE xtc/stubs zip_file/stubs ${REPO_ROOT}/lib/Xtc)
+target_link_libraries(XtcDepthTest PRIVATE crosspoint_test_common GTest::gtest_main)
+gtest_discover_tests(XtcDepthTest)

@@ -203,6 +203,8 @@ def release_number_from_tag(base_version):
     if not tag:
         return None
 
+    if tag == f"{base_version}-cpr-vcodex" and base_version == "2.1.0":
+        return 0, tag
     match = re.fullmatch(rf"{re.escape(base_version)}\.(\d+)-cpr-vcodex", tag)
     if not match:
         raise ValueError(f"Release tag {tag!r} does not match expected pattern {base_version}.<release>-cpr-vcodex")
@@ -324,7 +326,7 @@ def inject_version(env):
         build_counter = release_number
         # Release version strings are identical for C3 and X4 Pro: the tag is
         # shared and package_vcodex_bin.py adds the "-x4pro" artifact suffix.
-        version_string = f"{base_version}.{release_number}"
+        version_string = base_version if release_number == 0 else f"{base_version}.{release_number}"
         build_kind = "release" + kind_suffix
     elif kind_env == "gh_release_rc":
         rc_hash = os.environ.get("CROSSPOINT_RC_HASH", "unknown")

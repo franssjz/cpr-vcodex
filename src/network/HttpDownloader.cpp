@@ -21,6 +21,7 @@ extern "C" void wolfSSL_Arduino_Serial_Print(const char* const msg) { LOG_DBG("W
 #include <functional>
 #include <string>
 
+#include "util/UrlUtils.h"
 #include "version.h"
 
 #if defined(CPR_DOWNLOADER_WOLFSSL)
@@ -58,6 +59,7 @@ struct Sink {
   const std::vector<HttpDownloader::Header>* headers = nullptr;
   size_t total = 0;
   size_t downloaded = 0;
+  HttpDownloader::ResponseInfo* response = nullptr;
 };
 
 #if !defined(CPR_DOWNLOADER_WOLFSSL)
@@ -173,7 +175,8 @@ HttpDownloader::DownloadError runGetWolf(const std::string& startUrl, const std:
     if (sink.headers) {
       for (const auto& header : *sink.headers) http.addHeader(header.first, header.second);
     }
-    if (!username.empty() && !password.empty()) {
+    const bool redirected = !UrlUtils::sameOrigin(startUrl, url);
+    if (!redirected && !username.empty() && !password.empty()) {
       const std::string credentials = username + ":" + password;
       const String encoded = base64::encode(credentials.c_str());
       http.addHeader("Authorization", std::string("Basic ") + encoded.c_str());
@@ -191,6 +194,10 @@ HttpDownloader::DownloadError runGetWolf(const std::string& startUrl, const std:
         },
         [&sink]() { return sink.cancelFlag && *sink.cancelFlag; });
 
+    if (sink.response) {
+      sink.response->status = status;
+      sink.response->redirected = redirected;
+    }
     if (http.aborted()) return HttpDownloader::ABORTED;
     if (status < 0) {
       LOG_ERR("HTTP", "wolfSSL request failed: %s", url.c_str());
@@ -252,12 +259,12 @@ HttpDownloader::DownloadError runGet(const std::string& url, const std::string& 
 
   esp_http_client_handle_t client = esp_http_client_init(&config);
   if (!client) {
+    if (sink.response) sink.response->outOfMemory = true;
     LOG_ERR("HTTP", "client init failed");
     return HttpDownloader::HTTP_ERROR;
   }
 
-  const std::string userAgent = userAgentString();
-  esp_http_client_set_header(client, "User-Agent", userAgent.c_str());
+  esp_http_client_set_header(client, "User-Agent", userAgentString().c_str());
   if (sink.headers) {
     for (const auto& header : *sink.headers)
       esp_http_client_set_header(client, header.first.c_str(), header.second.c_str());
@@ -278,10 +285,32 @@ HttpDownloader::DownloadError runGet(const std::string& url, const std::string& 
     esp_http_client_cleanup(client);
     return HttpDownloader::HTTP_ERROR;
   }
+  bool sentAuth = !username.empty() && !password.empty();
   int64_t contentLength = esp_http_client_fetch_headers(client);
   int status = esp_http_client_get_status_code(client);
   for (int hop = 0; isRedirect(status) && hop < MAX_REDIRECTS; ++hop) {
     if (esp_http_client_set_redirection(client) != ESP_OK) break;
+    if (sentAuth) {
+      // The C3 manual redirect loop reuses its headers across connections.
+      // Compare only a complete authority, never a truncated host prefix.
+#ifndef SIMULATOR
+      char target[192] = {};
+      const bool complete = esp_http_client_get_url(client, target, sizeof(target)) == ESP_OK &&
+                            target[sizeof(target) - 1] == 0 && target[sizeof(target) - 2] == 0;
+      if (!complete || !UrlUtils::sameOrigin(url, target)) {
+        if (esp_http_client_delete_header(client, "Authorization") != ESP_OK) {
+          esp_http_client_cleanup(client);
+          return HttpDownloader::HTTP_ERROR;
+        }
+        sentAuth = false;
+        if (sink.response) sink.response->redirected = true;
+      }
+#else
+      // The simulator HAL cannot inspect redirects or remove request headers.
+      esp_http_client_cleanup(client);
+      return HttpDownloader::HTTP_ERROR;
+#endif
+    }
     esp_http_client_close(client);
     err = esp_http_client_open(client, 0);
     if (err != ESP_OK) {
@@ -293,7 +322,8 @@ HttpDownloader::DownloadError runGet(const std::string& url, const std::string& 
     status = esp_http_client_get_status_code(client);
   }
 
-  if (status != 200) {
+  if (sink.response) sink.response->status = contentLength < 0 ? 0 : status;
+  if (contentLength < 0 || status != 200) {
     LOG_ERR("HTTP", "unexpected status: %d", status);
     esp_http_client_cleanup(client);
     return status == 401 || status == 403 ? HttpDownloader::UNAUTHORIZED : HttpDownloader::HTTP_ERROR;
@@ -305,6 +335,7 @@ HttpDownloader::DownloadError runGet(const std::string& url, const std::string& 
 
   auto buf = makeUniqueNoThrow<char[]>(READ_CHUNK);
   if (!buf) {
+    if (sink.response) sink.response->outOfMemory = true;
     LOG_ERR("HTTP", "OOM: %u byte read buffer", (unsigned)READ_CHUNK);
     esp_http_client_cleanup(client);
     return HttpDownloader::HTTP_ERROR;
@@ -403,7 +434,8 @@ HttpDownloader::DownloadError HttpDownloader::downloadToFile(const std::string& 
                                                              ProgressCallback progress, const bool* cancelFlag,
                                                              const std::string& username, const std::string& password,
                                                              const std::vector<Header>& headers,
-                                                             bool downgradeRedirectsToHttp) {
+                                                             bool downgradeRedirectsToHttp, ResponseInfo* response) {
+  if (response) *response = {};
   LOG_DBG("HTTP", "Downloading: %s -> %s", url.c_str(), destPath.c_str());
 
   if (Storage.exists(destPath.c_str())) {
@@ -419,6 +451,7 @@ HttpDownloader::DownloadError HttpDownloader::downloadToFile(const std::string& 
   sink.progress = std::move(progress);
   sink.cancelFlag = cancelFlag;
   sink.headers = &headers;
+  sink.response = response;
   sink.write = [&file](const uint8_t* data, size_t len) { return file.write(data, len) == len; };
 
   const DownloadError result = runGetSecure(url, username, password, sink, downgradeRedirectsToHttp);

@@ -9,6 +9,7 @@
 
 #include "lib/Epub/Epub/VisibleTextPageLookup.h"
 #include "src/activities/reader/BookmarkStore.h"
+#include "src/activities/reader/ProgressFile.h"
 
 namespace {
 
@@ -16,8 +17,7 @@ class TemporaryDirectory {
  public:
   TemporaryDirectory() {
     path = std::filesystem::temp_directory_path() /
-           ("cpr-vcodex-bookmarks-" +
-            std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+           ("cpr-vcodex-bookmarks-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     std::filesystem::create_directories(path);
   }
   ~TemporaryDirectory() { std::filesystem::remove_all(path); }
@@ -62,8 +62,10 @@ void writeLegacyPageMark(const std::filesystem::path& path, const uint8_t versio
   const uint16_t page = 21;
   const std::string snippet = "legacy snippet";
   writePod(file, version);
-  if (version >= 3) writePod(file, count32);
-  else writePod(file, count16);
+  if (version >= 3)
+    writePod(file, count32);
+  else
+    writePod(file, count16);
   writePod(file, spine);
   writePod(file, page);
   if (version >= 2) {
@@ -142,14 +144,18 @@ TEST(BookmarkStoreV5, AnchoredPageMarkSurvivesRepagination) {
 }
 
 TEST(BookmarkStoreV5, ExactDuplicatePageStartsCanPreferTheirFirstPage) {
-  struct PageStart { uint32_t visibleTextOffset; };
+  struct PageStart {
+    uint32_t visibleTextOffset;
+  };
   const std::vector<PageStart> pages{{0}, {60}, {60}, {120}};
   EXPECT_EQ(VisibleTextPageLookup::find(pages, 60U, true), 1);
   EXPECT_EQ(VisibleTextPageLookup::find(pages, 60U, false), 2);
 }
 
 TEST(BookmarkStoreV5, AnchoredHighlightUsesItsVisibleStartAfterRepagination) {
-  struct PageStart { uint32_t visibleTextOffset; };
+  struct PageStart {
+    uint32_t visibleTextOffset;
+  };
   const std::vector<PageStart> repaginated{{0}, {40}, {95}, {160}, {225}};
   const auto page = VisibleTextPageLookup::find(repaginated, 145U, true);
   ASSERT_TRUE(page.has_value());
@@ -171,6 +177,50 @@ TEST(BookmarkStoreV5, RejectsATruncatedV5RecordAtomically) {
   BookmarkStore store;
   store.load(temporary.path.string());
   EXPECT_TRUE(store.isEmpty());
+  const auto original = std::filesystem::file_size(filePath);
+  store.toggle(1, 2);
+  store.save();
+  EXPECT_EQ(std::filesystem::file_size(filePath), original);
+}
+
+TEST(ProgressRecovery, RollbackAfterFailedPromotionOrInterruptedRollback) {
+  TemporaryDirectory temporary;
+  const auto path = (temporary.path / "progress.bin").string();
+  const uint8_t before[6] = {1, 0, 17, 0, 50, 0};
+  const uint8_t after[4] = {2, 0, 0, 0};
+  ASSERT_TRUE(ProgressFile::writeAtomicPath("TEST", path, before, sizeof(before)));
+  for (int failures : {1, 2}) {
+    Storage.failedPromotions = failures;
+    EXPECT_FALSE(ProgressFile::writeAtomicPath("TEST", path, after, sizeof(after)));
+    EXPECT_EQ(Storage.exists((path + ".prev").c_str()), failures == 2);
+    bool migrated = false;
+    uint8_t data[10] = {};
+    EXPECT_EQ(ProgressFile::readRecord("TEST", path, "", data, sizeof(data), migrated), 6);
+    EXPECT_EQ(data[2], 17);
+    EXPECT_FALSE(migrated);
+    EXPECT_TRUE(Storage.exists(path.c_str()));
+  }
+}
+
+TEST(ProgressRecovery, PreservesOldFileOnShortWriteAndDoesNotUseLegacyForBrokenStableData) {
+  TemporaryDirectory temporary;
+  const auto path = (temporary.path / "epub_progress.bin").string();
+  const auto legacy = (temporary.path / "progress.bin").string();
+  const auto temp = path + ".tmp";
+  uint8_t data[10] = {};
+  bool migrated = false;
+  EXPECT_EQ(ProgressFile::readRecord("TEST", path, legacy, data, sizeof(data), migrated), 0);
+  for (const int len : {4, 6, 10}) {
+    ASSERT_TRUE(ProgressFile::writeAtomicPath("TEST", legacy, data, len));
+    EXPECT_EQ(ProgressFile::readRecord("TEST", path, legacy, data, sizeof(data), migrated), len);
+    EXPECT_TRUE(migrated);
+  }
+  std::ofstream(path, std::ios::binary) << "bad";
+  std::ofstream(temp, std::ios::binary) << "ab";
+  EXPECT_FALSE(OwnedFileSwap::promote("TEST", temp, path, 4));
+  EXPECT_EQ(std::filesystem::file_size(path), 3U);
+  EXPECT_EQ(ProgressFile::readRecord("TEST", path, legacy, data, sizeof(data), migrated), -1);
+  EXPECT_FALSE(migrated);
 }
 
 TEST(BookmarkStoreV5, AnchoredHighlightsDeduplicateAcrossChangedPageNumbers) {

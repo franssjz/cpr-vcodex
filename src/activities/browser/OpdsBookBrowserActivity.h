@@ -31,6 +31,7 @@ class OpdsBookBrowserActivity final : public CatalogActivity {
   std::string searchTemplate;
   // Synthetic pager rows fetchFeed() bracketed the entries with; their footer
   // hint is Fetch (a server round-trip), not Open.
+  bool partialFeed = false;
   bool prevRowPresent = false;
   bool nextRowPresent = false;
   OpdsServer server;  // Copied at construction — safe even if the store changes during browsing

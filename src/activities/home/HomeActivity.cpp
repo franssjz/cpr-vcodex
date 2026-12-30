@@ -5,6 +5,7 @@
 #include <FsHelpers.h>
 #include <GfxRenderer.h>
 #include <HalDisplay.h>
+#include <HalGPIO.h>
 #include <HalPowerManager.h>
 #include <HalStorage.h>
 #include <I18n.h>
@@ -526,8 +527,8 @@ void HomeActivity::fillCoverGridFromLibrary() {
 
 void HomeActivity::resolveGridCoverPaths() {
   for (auto& book : recentBooks) {
-    if (!book.coverBmpPath.empty()) continue;
-    // Constructors only derive cache paths; no metadata parsing or image generation.
+    if (!book.coverBmpPath.empty() && !FsHelpers::hasEpubExtension(book.path)) continue;
+    // Refresh revision-dependent paths, including persisted recent books.
     // Keep these large objects off the task stack and release each before the next book.
     if (FsHelpers::hasReflowableBookExtension(book.path)) {
       auto epub = makeUniqueNoThrow<Epub>(book.path, "/.crosspoint");
@@ -739,6 +740,9 @@ void HomeActivity::scheduleCarouselCoverLoadIfNeeded() {
 
 void HomeActivity::onEnter() {
   Activity::onEnter();
+  chargeIdleSince = 0;
+  chargeBook = 0;
+  chargeShelfChecked = false;
 
   hasOpdsServers = OPDS_STORE.hasServers();
   hasPlugins = anyPluginInstalled();
@@ -763,7 +767,9 @@ void HomeActivity::onEnter() {
   hasContinueReading = !recentBooks.empty();
   if (coverGridUi) {
     fillCoverGridFromLibrary();
-    resolveGridCoverPaths();
+  }
+  resolveGridCoverPaths();
+  if (coverGridUi) {
     coverGridUi->begin(recentBooks, hasLibrarySlot(), hasContinueReading);
   }
 
@@ -1030,7 +1036,71 @@ void HomeActivity::preRenderCarouselFrames() {
   carouselFramesReady = true;
 }
 
+// Only Home owns this work. No extra task, wake lock or background access
+// during file transfer. Never queue another book after power or input changes.
+bool HomeActivity::prepareWhileCharging() {
+  if (!SETTINGS.indexCharging || !firstRenderDone || !recentsLoaded || recentsLoading) return false;
+  const auto now = millis();
+  if (gpio.wasAnyPressed() || gpio.wasAnyReleased() || gpio.wasTouchActivity()) {
+    chargeIdleSince = now;
+    return false;
+  }
+  if (now - chargeLastProbe < 1000) return false;
+  chargeLastProbe = now;
+  RenderLock lock(RenderLock::Mode::Try);
+  if (!lock.ownsLock()) return false;
+  if (!gpio.isUsbConnected()) {
+    chargeIdleSince = 0;
+    chargeShelfChecked = false;
+    chargeBook = 0;
+    return false;
+  }
+  if (!chargeIdleSince) chargeIdleSince = now;
+  if (chargeShelfChecked || now - chargeIdleSince < 15000 || gpio.rawInputActive()) return false;
+  if (ESP.getFreeHeap() < 80000 || ESP.getMaxAllocHeap() < 32000) return false;
+
+  const auto& books = RECENT_BOOKS.getBooks();
+  while (chargeBook < books.size() && chargeBook < 5) {
+    const auto& book = books[chargeBook++];
+    if (!FsHelpers::hasEpubExtension(book.path) || !Storage.exists(book.path.c_str())) continue;
+    const auto* stats = READING_STATS.findBook(book.bookId.empty() ? book.path : book.bookId);
+    if (stats && stats->completed) continue;
+    auto epub = makeUniqueNoThrow<Epub>(book.path, "/.crosspoint");
+    if (!epub || Storage.exists((epub->getCachePath() + "/book.bin").c_str())) continue;
+    GUI.drawPopup(renderer, tr(STR_INDEXING));
+    // Stop at a book boundary. The reader retains ownership of pagination,
+    // progress and statistics, and can open a different layout later.
+    if (!epub->load(true, true)) LOG_ERR("HOME", "Charging EPUB index failed");
+    return true;
+  }
+  chargeShelfChecked = true;
+  const bool metadata = SETTINGS.libraryUseMetadata != 0;
+  {
+    auto index = makeUniqueNoThrow<library::LibraryIndexFile>();
+    if (!index || (!library::isLibraryIndexDirty() && index->open(library::libraryIndexPath()) &&
+                   index->header().metadataEnabled == metadata))
+      return false;
+  }
+  GUI.drawPopup(renderer, tr(STR_LIBRARY_REBUILDING));
+  library::BuildStats stats;
+  library::buildLibraryIndex("/", stats, metadata, []() {
+    // Limit battery gauge traffic on X3. Raw contact sampling does not
+    // drain the normal input queue.
+    static unsigned long lastCheck = 0;
+    if (gpio.rawInputActive()) return true;
+    if (millis() - lastCheck < 250) return false;
+    lastCheck = millis();
+    return !gpio.isUsbConnected();
+  });
+  return true;
+}
+
 void HomeActivity::loop() {
+  if (prepareWhileCharging()) {
+    invalidateResidentCarouselFrame();
+    requestUpdate();
+    return;
+  }
   if (firstRenderDone && !recentsLoaded && !recentsLoading) {
     loadRecentCovers(UITheme::getInstance().getMetrics().homeCoverHeight);
     return;

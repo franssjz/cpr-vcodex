@@ -3,7 +3,6 @@
 #include <Arduino.h>
 #include <Logging.h>
 #include <Memory.h>
-#include <MemoryBudget.h>
 
 #include <algorithm>
 #include <array>
@@ -49,10 +48,7 @@ constexpr size_t MAX_RULES = 1500;
 constexpr size_t SELECTOR_POOL_CAP = 32 * 1024;
 constexpr size_t MAX_UNIQUE_STYLES = 256;
 
-// Minimum free heap required to apply CSS during rendering
 // If below this threshold, we skip CSS to avoid display artifacts.
-constexpr size_t MIN_FREE_HEAP_FOR_CSS = 48 * 1024;
-constexpr size_t MIN_MAX_ALLOC_FOR_CSS = 24 * 1024;
 
 // Maximum length for a single selector string
 // Prevents parsing of extremely long or malformed selectors
@@ -240,13 +236,16 @@ bool decodeStyleWire(const uint8_t (&in)[STYLE_WIRE_BYTES], CssStyle& style) {
     memcpy(&value, in + offset, sizeof(value));
     offset += sizeof(length.value);
     const uint8_t unit = in[offset++];
-    if (!std::isfinite(value) || unit > static_cast<uint8_t>(CssUnit::Percent)) return false;
+    if (!std::isfinite(value) || unit > static_cast<uint8_t>(CssUnit::Auto)) return false;
     length.value = value;
     length.unit = static_cast<CssUnit>(unit);
     return true;
   };
   for (const auto field : STYLE_LENGTH_FIELDS) {
     if (!getLength(style.*field)) return false;
+    if ((style.*field).unit == CssUnit::Auto && field != &CssStyle::imageHeight && field != &CssStyle::imageWidth) {
+      return false;
+    }
   }
 
   const uint8_t display = in[offset++];
@@ -632,14 +631,16 @@ void CssParser::parseDeclarationIntoStyle(std::string_view decl, CssStyle& style
     }
   } else if (iequalsAscii(name, "height")) {
     CssLength len;
-    if (tryInterpretLength(value, len)) {
-      style.imageHeight = len;
+    const bool automatic = iequalsAscii(value, "auto");
+    if (automatic || tryInterpretLength(value, len)) {
+      style.imageHeight = automatic ? CssLength{0.0f, CssUnit::Auto} : len;
       style.defined.imageHeight = 1;
     }
   } else if (iequalsAscii(name, "width")) {
     CssLength len;
-    if (tryInterpretLength(value, len)) {
-      style.imageWidth = len;
+    const bool automatic = iequalsAscii(value, "auto");
+    if (automatic || tryInterpretLength(value, len)) {
+      style.imageWidth = automatic ? CssLength{0.0f, CssUnit::Auto} : len;
       style.defined.imageWidth = 1;
     }
   } else if (iequalsAscii(name, "display")) {
@@ -897,18 +898,6 @@ CssParser::ParseResult CssParser::loadFromStream(HalFile& source) {
 // Style resolution
 
 CssStyle CssParser::resolveStyle(std::string_view tagName, std::string_view classAttr) const {
-  static bool lowHeapWarningLogged = false;
-  const auto heap = MemoryBudget::snapshot();
-  if (!MemoryBudget::hasHeap(heap, MIN_FREE_HEAP_FOR_CSS, MIN_MAX_ALLOC_FOR_CSS)) {
-    if (!lowHeapWarningLogged) {
-      lowHeapWarningLogged = true;
-      LOG_DBG("CSS", "Warning: low heap for CSS (%u free, %u max alloc, need %u/%u), returning empty style",
-              heap.freeHeap, heap.maxAllocHeap, static_cast<unsigned>(MIN_FREE_HEAP_FOR_CSS),
-              static_cast<unsigned>(MIN_MAX_ALLOC_FOR_CSS));
-    }
-    return CssStyle{};
-  }
-
   CssStyle result;
 
   // 1. Apply element-level style (lowest priority).

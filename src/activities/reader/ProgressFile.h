@@ -2,6 +2,7 @@
 
 #include <HalStorage.h>
 #include <Logging.h>
+#include <OwnedFileSwap.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -9,26 +10,28 @@
 
 namespace ProgressFile {
 
-// Writes `len` bytes of reader progress to `finalPath` without ever leaving the
-// canonical file half-written.
-//
-// The bytes go to a temporary `<finalPath>.tmp` first; only once that is fully
-// written and closed is it renamed over the canonical file. An interrupted write
-// (power loss or a crash mid-SPI) therefore damages only the throwaway temp file.
-// Previously a truncate-in-place write that was cut short left progress.bin with
-// a broken FAT cluster chain that the firmware could neither rewrite nor clear,
-// stranding the book on an old page (issue #2275).
-//
-// This is crash-safe, not metadata-atomic: on FAT the replace is remove + rename,
-// two separate directory operations, so a crash between them can leave neither
-// file -- which simply reads as "no saved progress" on next launch, never a
-// corrupt or unclearable file. The point is that the canonical file is never torn.
-//
-// Note: this prevents corruption on a healthy card going forward. It cannot
-// repair an already-corrupted progress.bin -- removing the stale file may itself
-// fail at the FAT level, in which case recovery still requires fsck on a host.
-//
-// Returns true only if the new file is fully in place.
+// A missing file is a new book. A present but unreadable file must never
+// turn into a first-page save or a migration from an older cache.
+inline int readRecord(const char* module, const std::string& stable, const std::string& legacy, uint8_t* data,
+                      size_t capacity, bool& fromLegacy) {
+  fromLegacy = false;
+  const std::string* path = &stable;
+  if (!stable.empty() && !OwnedFileSwap::recover(stable)) return -1;
+  if (stable.empty() || !Storage.exists(stable.c_str())) {
+    if (!OwnedFileSwap::recover(legacy)) return -1;
+    if (!Storage.exists(legacy.c_str())) return 0;
+    path = &legacy;
+  }
+  HalFile file;
+  if (!Storage.openFileForRead(module, *path, file)) return -1;
+  const auto size = file.fileSize64();
+  const bool valid = size <= capacity && (size == 4 || size == 6 || size == 10);
+  const int count = valid ? file.read(data, size) : -1;
+  if (!file.close() || count < 0 || static_cast<uint64_t>(count) != size) return -1;
+  fromLegacy = path == &legacy && !stable.empty();
+  return count;
+}
+
 inline bool writeAtomicPath(const char* moduleName, const std::string& finalPath, const uint8_t* data, size_t len) {
   const std::string tmpPath = finalPath + ".tmp";
 
@@ -48,23 +51,15 @@ inline bool writeAtomicPath(const char* moduleName, const std::string& finalPath
       return false;
     }
 
-    file.flush();
-    file.close();
-    // The temp file is closed before the rename below -- SdFat must not rename a
-    // path that still has an open file handle.
+    if (!file.close()) {
+      Storage.remove(tmpPath.c_str());
+      return false;
+    }
   }
-
-  // SdFat's rename does not overwrite an existing destination, so drop the old
-  // canonical file first. The brief window where neither file exists reads as
-  // "no saved progress" on next launch -- never a corrupt, unclearable file.
-  Storage.remove(finalPath.c_str());
-  if (!Storage.rename(tmpPath.c_str(), finalPath.c_str())) {
-    LOG_ERR(moduleName, "Failed to rename temp progress into place: %s", finalPath.c_str());
-    Storage.remove(tmpPath.c_str());
-    return false;
-  }
-
-  return true;
+  if (OwnedFileSwap::promote(moduleName, tmpPath, finalPath, len)) return true;
+  LOG_ERR(moduleName, "Failed to commit progress: %s", finalPath.c_str());
+  Storage.remove(tmpPath.c_str());
+  return false;
 }
 
 // Writes reader progress to `<cachePath>/progress.bin` (see writeAtomicPath).

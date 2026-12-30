@@ -4,6 +4,7 @@
 #include <HalStorage.h>
 #include <JsonSettingsIO.h>
 #include <Logging.h>
+#include <OwnedFileSwap.h>
 #include <Serialization.h>
 
 #include <algorithm>
@@ -127,6 +128,7 @@ bool CrossPointSettings::saveToFile() const {
 }
 
 bool CrossPointSettings::loadFromFile() {
+  if (!OwnedFileSwap::recover(SETTINGS_FILE_JSON)) return false;
   const std::string tempPath = std::string(SETTINGS_FILE_JSON) + ".tmp";
   if (!Storage.exists(SETTINGS_FILE_JSON) && Storage.exists(tempPath.c_str())) {
     if (Storage.rename(tempPath.c_str(), SETTINGS_FILE_JSON)) {

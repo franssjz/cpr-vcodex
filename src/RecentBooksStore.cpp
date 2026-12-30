@@ -5,6 +5,7 @@
 #include <HalStorage.h>
 #include <JsonSettingsIO.h>
 #include <Logging.h>
+#include <OwnedFileSwap.h>
 #include <Serialization.h>
 #include <Xtc.h>
 
@@ -273,6 +274,7 @@ RecentBook RecentBooksStore::getDataFromBook(std::string path) const {
 }
 
 bool RecentBooksStore::loadFromFile() {
+  if (!OwnedFileSwap::recover(RECENT_BOOKS_FILE_JSON)) return false;
   const std::string tempPath = std::string(RECENT_BOOKS_FILE_JSON) + ".tmp";
   if (!Storage.exists(RECENT_BOOKS_FILE_JSON) && Storage.exists(tempPath.c_str())) {
     if (Storage.rename(tempPath.c_str(), RECENT_BOOKS_FILE_JSON)) {

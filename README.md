@@ -53,20 +53,37 @@ The philosophy of this fork is simple: keep the firmware fast, stable, and focus
 |---|---|
 | Project | `CPR-vCodex` |
 | Device | `Xteink X4` original (ESP32-C3, personally tested); `Xteink X3` UC8253/UC8279d runtime support, with physical validation of this integration pending. **Not for X4 Classic/X4C (ESP32-S3). X4 Pro firmware distribution remains withdrawn.** |
-| Current release (CPR-vCodex) build | [`1.6.5.7-cpr-vcodex`](https://github.com/franssjz/cpr-vcodex/releases/tag/1.6.5.7-cpr-vcodex) |
-| Release hardware stack | `freeink-sdk` [`9729236c`](https://github.com/Free-Ink/freeink-sdk/commit/9729236ce7b730b81b8fcceec4aa77051b6dfae3), with runtime X3/X4 panel detection. |
+| Current release (CPR-vCodex) build | [`2.1.0-cpr-vcodex`](https://github.com/franssjz/cpr-vcodex/releases/tag/2.1.0-cpr-vcodex) |
+| Install | [Auto Flash](https://franssjz.github.io/cpr-vcodex/flash.html) · [Download X4/X3 .bin](https://github.com/franssjz/cpr-vcodex/releases/download/2.1.0-cpr-vcodex/2.1.0-cpr-vcodex.bin) |
+| Release hardware stack | `freeink-sdk` [`bcc129bd`](https://github.com/Free-Ink/freeink-sdk/commit/bcc129bd35562567bb5c3f837ad6dd6f6f4daf92), with runtime X3/X4 panel detection. |
 | Latest SD font package | [`sd-fonts-m1-b4`](https://github.com/franssjz/cpr-vcodex/releases/tag/sd-fonts-m1-b4) |
 | Changelog | [CHANGELOG.md](./CHANGELOG.md) |
-| Current release sync | CrossPoint Reader `develop` [`28971493`](https://github.com/crosspoint-reader/crosspoint-reader/commit/28971493dcc2b32804601785a31960a740351f2b), checked on 2026-10-07; preserves the fork's statistics, Sync Day, highlights, dictionaries, flashcards, themes and release tooling. |
-| Current work | Validate real OTA/SD updates, panel variants, sleep/wake and recovery on X3/X4. [Audit and validation status](agent-docs/stability-audit-2026-09.md). |
-| Release validation | All 898 native tests pass. Simulator checks cover reference-page metadata, the statistics shortcut, reading-time accounting, antialiasing composition and OPDS recovery. Physical X3/X4 timings, panel appearance, buttons, the reporter's Grimmory catalog and end-to-end OTA/SD checks remain pending. [Reference pages](agent-docs/issue-207-stable-page-numbers.md) · [OPDS](agent-docs/issue-228-opds-memory.md) · [Antialiasing](agent-docs/issue-229-text-antialiasing.md). |
-| Base firmware line | CPR-vCodex `1.6.5`, incorporating upstream `develop` through [`28971493`](https://github.com/crosspoint-reader/crosspoint-reader/commit/28971493dcc2b32804601785a31960a740351f2b). |
-| Latest references reviewed | CrossPoint [`aa994cf7`](https://github.com/crosspoint-reader/crosspoint-reader/commit/aa994cf7bf8fb3fd0e08c7c264ae1802c818ab86), its allocation checks in [`3555ff55`](https://github.com/crosspoint-reader/crosspoint-reader/commit/3555ff5569754933be2e0839a583748b42dbe941), and CrossInk [`7a092e88`](https://github.com/uxjulia/CrossInk/commit/7a092e8822c9c90e8beecacd317acc13d3e24dfb). Selected changes and exclusions are recorded in the stability audit. |
-| Latest official commit incorporated | [`28971493`](https://github.com/crosspoint-reader/crosspoint-reader/commit/28971493dcc2b32804601785a31960a740351f2b), with FreeInk SDK `9729236c`. See [integration decisions](agent-docs/upstream-sync.md). |
-| Intentional upstream exclusions | Additional upstream device/theme variants remain outside the supported CPR-vCodex release targets unless explicitly documented. |
-| Firmware targets | `default`/`gh_release` build the ESP32-C3 binary shared by X4 and X3 (runtime panel detection). Tags publish only `<tag>.bin`; X4 Pro release assets, OTA entries, and browser flashing are blocked. |
+| Release validation | 993 native tests passed. Simulated sensor responses preserved all 65,536 detection results. The final startup change and X3 OTA/SD installation still need physical testing. |
+| Upstream work | Selected EPUB, font, storage and sync improvements from [CrossPoint Reader](https://github.com/crosspoint-reader/crosspoint-reader) and [CrossInk](https://github.com/uxjulia/CrossInk). |
+| Firmware targets | One ESP32-C3 binary for the original X4 and X3 with runtime panel detection. |
 
-## What's new in 1.6.5.7
+## What's new in 2.1.0
+
+| Feature | How to use it |
+| --- | --- |
+| Reading pace and time left | In **Reader > Customise Status Bar > Title**, choose book or session words per minute, or time remaining in the chapter or book. Book statistics show how many pages contributed to the estimate. |
+| Index while charging | Enable **System > Index while charging** and leave the reader on Home with external power connected. The reader prepares recent EPUBs and checks the library index. |
+| Scheduled dark mode | In **Display > Schedule dark mode**, choose the start and end hours. Scheduling and charging-time indexing are both off by default. |
+| X3 tilt controls | Choose **Controls > Tilt Page Turn > Both advance** to move forward with either tilt. Physical buttons still work in both directions. |
+| Diagnostics | Open **About** to see SD usage, available RAM and the detected display panel. OPDS also reports incomplete catalogs and more specific connection and storage errors. |
+
+Replacing an EPUB under the same filename now refreshes its text and cover.
+Footnotes and return links stay on the correct page across line breaks and
+hyphenation. This release also improves text smoothing, KOReader sync and
+recovery from interrupted SD writes. Packed fonts free up firmware space,
+and large books and font catalogs use less temporary memory.
+
+**Before updating**, back up your card and keep `/.crosspoint` intact.
+The first open after upgrading may take longer while the reader rebuilds
+EPUB metadata, covers and pagination. If the reader cannot load a saved
+position, check the card and reopen the book before continuing.
+
+## Previous release 1.6.5.7
 
 - **Stable Page Numbers (EPUB)**: enable this in Settings > Reader > Customise
   Status Bar for EPUBs prepared with CrossInk/Inky `META-INF/x-locations.json`.
@@ -770,7 +787,7 @@ Important artifacts include:
 
 ### Recovering Reading Stats after 1.5.0.1 or 1.5.0.2
 
-Update to `1.6.5.7-cpr-vcodex` before resetting or deleting any data. In most cases the existing `/.crosspoint/reading_stats.json` will load automatically after the update because the affected releases rejected the file without overwriting it.
+Update to `2.1.0-cpr-vcodex` before resetting or deleting any data. In most cases the existing `/.crosspoint/reading_stats.json` will load automatically after the update because the affected releases rejected the file without overwriting it.
 
 If the displayed totals are still incomplete or incorrect, open `Settings > Apps > Reading Stats > Import Reading Stats` and select the newest suitable dated backup under `/exports/stats_backup_YYYY-MM-DD`. Those weekly backups appear directly in the import list and do not need to be renamed. If the only copy is on a computer, place it on the SD card as exactly `/exports/stats_exported` (without a `.json` extension), then import it. Try older dated backups newest-first if necessary, and preserve a copy of the SD card before cleaning or resetting statistics.
 
@@ -782,11 +799,11 @@ Each packaged dev build now keeps the base firmware line and the local flash ide
 
 Practical values to look at:
 
-- base firmware line: `CPR-vCodex 1.6.5` (CrossPoint develop integration)
-- current release build style: `1.6.5.7-cpr-vcodex`
+- base firmware line: `CPR-vCodex 2.1.0` (CrossPoint develop integration)
+- current release build style: `2.1.0-cpr-vcodex`
 - packaged artifact style: `artifacts/<version>-cpr-vcodex.bin`
 
-The incremental `.bNNNN` suffix exists specifically to help distinguish newer flashes from older ones on real hardware.
+The incremental `.devN` suffix exists specifically to help distinguish newer flashes from older ones on real hardware.
 
 ## Main docs
 
@@ -794,7 +811,7 @@ The incremental `.bNNNN` suffix exists specifically to help distinguish newer fl
 - [Scope](./SCOPE.md)
 - [i18n notes](./docs/i18n.md)
 - [Contributing docs](./docs/contributing/README.md)
-- [Touch and UI development](./docs/contributing/touch-and-ui.md) - how to build screens on the FreeInkUI activity bases (UiListActivity and friends) so they work with both buttons and the X4 Pro touchscreen
+- [Touch and UI development](./docs/contributing/touch-and-ui.md)
 - [Web server usage](./docs/webserver.md) and [endpoints](./docs/webserver-endpoints.md)
 - [SD card fonts](./docs/sd-card-fonts.md) and [dictionaries](./docs/dictionary.md)
 
@@ -856,8 +873,8 @@ artifacts/<version>-cpr-vcodex.bin
 
 Versioning rules:
 
-- release builds: `1.6.5.<release>-cpr-vcodex.bin`
-- dev builds: `1.6.5.<release>.dev<build>-<sha>-cpr-vcodex.bin`
+- release builds: `2.1.0-cpr-vcodex.bin`
+- dev builds: `2.1.0.<release>.dev<build>-<sha>-cpr-vcodex.bin`
 - internal maintainer-only X4 Pro builds carry `-x4pro`; these artifacts must
   not be distributed while the safety withdrawal remains active
 
@@ -866,10 +883,10 @@ Release publishing:
 - before tagging, run:
 
 ```powershell
-python scripts/pre_release_check.py --tag 1.6.5.7-cpr-vcodex
+python scripts/pre_release_check.py --tag 2.1.0-cpr-vcodex
 ```
 
-- push a stable tag named like `1.6.5.7-cpr-vcodex`
+- push a stable tag named like `2.1.0-cpr-vcodex`
 - `pre_release_check.py` dry-runs `gh_release`, checks it against the 6,553,600
   byte X4 OTA slot, validates the artifact pair, and rejects any X4 Pro entry
   or stale X4 Pro browser binary

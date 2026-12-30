@@ -7,6 +7,7 @@
 #include <ZipFile.h>
 
 #include <deque>
+#include <mutex>
 #include <optional>
 
 #include "FsHelpers.h"
@@ -23,6 +24,8 @@ constexpr char tmpTocBinFile[] = "/toc.bin.tmp";
 // Buffer size for the buildBookBin streams. 3 buffers x 4KB, transient (freed on
 // return); 4KB = 8 SD sectors per transfer, enough to stop the sector-cache thrash.
 constexpr size_t BUILD_IO_BUFFER_SIZE = 4096;
+// The render task and the main loop both ask for sizes.
+std::mutex sizeWindowLock;
 
 // Entry (de)serializers, templated so they run over HalFile and the Buffered*
 // wrappers alike (two instantiations each -- a few hundred bytes of flash, in
@@ -113,27 +116,15 @@ bool BookMetadataCache::beginTocPass() {
     return false;
   }
 
+  spineHrefIndex.reset();
   if (spineCount >= LARGE_SPINE_THRESHOLD) {
-    spineHrefIndex.clear();
-    spineHrefIndex.resize(spineCount);
-    spineFile.seek(0);
+    auto& index = spineHrefIndex.emplace();
     for (int i = 0; i < spineCount; i++) {
-      auto entry = readSpineEntry(spineFile);
-      SpineHrefIndexEntry idx;
-      idx.hrefHash = fnvHash64(entry.href);
-      idx.hrefLen = static_cast<uint16_t>(entry.href.size());
-      idx.spineIndex = static_cast<int16_t>(i);
-      spineHrefIndex[i] = idx;
+      const auto entry = readSpineEntry(spineFile);
+      index.emplace_back(fnvHash64(entry.href), entry.href.size(), static_cast<int16_t>(i));
     }
-    std::sort(spineHrefIndex.begin(), spineHrefIndex.end(),
-              [](const SpineHrefIndexEntry& a, const SpineHrefIndexEntry& b) {
-                return a.hrefHash < b.hrefHash || (a.hrefHash == b.hrefHash && a.hrefLen < b.hrefLen);
-              });
+    std::sort(index.begin(), index.end());
     spineFile.seek(0);
-    useSpineHrefIndex = true;
-    LOG_DBG("BMC", "Using fast index for %d spine items", spineCount);
-  } else {
-    useSpineHrefIndex = false;
   }
 
   // Wrapper OOM is fine: createTocEntry falls back to unbuffered writes.
@@ -151,10 +142,7 @@ bool BookMetadataCache::endTocPass() {
   tocFile.close();
   spineFile.close();
 
-  spineHrefIndex.clear();
-  spineHrefIndex.shrink_to_fit();
-  useSpineHrefIndex = false;
-
+  spineHrefIndex.reset();
   return flushed;
 }
 
@@ -264,42 +252,7 @@ bool BookMetadataCache::buildBookBin(const std::string& epubPath, const BookMeta
       tocFile.close();
       return false;
     }
-    // NOTE: We intentionally skip calling loadAllFileStatSlims() here.
-    // For large EPUBs (2000+ chapters), pre-loading all ZIP central directory entries
-    // into memory causes OOM crashes on ESP32-C3's limited ~380KB RAM.
-    // Instead, for large books we use a batch lookup that scans the ZIP central
-    // directory once per chunk and matches against spine targets using hash comparison.
-    // This is O(n*log(m)) instead of O(n*m) while avoiding memory exhaustion.
-    // See: https://github.com/crosspoint-reader/crosspoint-reader/issues/134
-
-    if (spineCount >= LARGE_SPINE_THRESHOLD) {
-      LOG_DBG("BMC", "Using batch size lookup for %d spine items", spineCount);
-
-      std::deque<ZipFile::SizeTarget> targets;
-      spineSizes.emplace(spineCount, 0);
-      int matched = 0;
-
-      spineIn.seek(0);
-      for (int i = 0; i < spineCount; i++) {
-        auto entry = readSpineEntryFrom(spineIn);
-        std::string path = FsHelpers::normalisePath(entry.href);
-
-        ZipFile::SizeTarget t;
-        t.hash = ZipFile::fnvHash64(path.c_str(), path.size());
-        t.len = static_cast<uint16_t>(path.size());
-        t.index = static_cast<uint16_t>(i);
-        targets.push_back(t);
-        // Targets take 16 B per spine item, so look sizes up 2,048 items at a time.
-        if (targets.size() < 2048 && i + 1 < spineCount) continue;
-
-        std::sort(targets.begin(), targets.end(), [](const ZipFile::SizeTarget& a, const ZipFile::SizeTarget& b) {
-          return a.hash < b.hash || (a.hash == b.hash && a.len < b.len);
-        });
-        matched += zip.fillUncompressedSizes(targets, *spineSizes);
-        targets.clear();
-      }
-      LOG_DBG("BMC", "Batch lookup matched %d/%d spine items", matched, spineCount);
-    }
+    if (spineCount >= LARGE_SPINE_THRESHOLD) spineSizes.emplace();
   } else {
     HalFile rawFile;
     if (Storage.openFileForRead("BMC", epubPath, rawFile)) {
@@ -311,6 +264,32 @@ bool BookMetadataCache::buildBookBin(const std::string& epubPath, const BookMeta
   spineIn.seek(0);
   int lastSpineTocIndex = -1;
   for (int i = 0; i < spineCount; i++) {
+    // Bound temporary memory even for very large books. A batch uses at most
+    // 512 targets and sizes. Rewind just this part of the buffered spine stream.
+    constexpr int batchSize = 512;
+    if (spineSizes && i % batchSize == 0) {
+      const auto start = spineIn.position();
+      const int count = std::min<int>(batchSize, spineCount - i);
+      spineSizes->assign(count, 0);
+      std::deque<ZipFile::SizeTarget> targets;
+      for (int n = 0; n < count; ++n) {
+        const auto path = FsHelpers::normalisePath(readSpineEntryFrom(spineIn).href);
+        targets.push_back({ZipFile::fnvHash64(path.c_str(), path.size()), static_cast<uint16_t>(path.size()),
+                           static_cast<uint16_t>(n)});
+      }
+      std::sort(targets.begin(), targets.end(), [](const ZipFile::SizeTarget& a, const ZipFile::SizeTarget& b) {
+        return a.hash < b.hash || (a.hash == b.hash && a.len < b.len);
+      });
+      zip.fillUncompressedSizes(targets, *spineSizes);
+      if (!spineIn.seek(start)) {
+        bookOut.flush();
+        bookFile.close();
+        spineFile.close();
+        tocFile.close();
+        Storage.remove((cachePath + bookBinFile).c_str());
+        return false;
+      }
+    }
     auto spineEntry = readSpineEntryFrom(spineIn);
     spineEntry.tocIndex = spineToTocIndex[i];
     if (spineEntry.tocIndex == -1) {
@@ -324,7 +303,7 @@ bool BookMetadataCache::buildBookBin(const std::string& epubPath, const BookMeta
 
     size_t itemSize = rawSize;
     if (isZip) {
-      itemSize = spineSizes ? (*spineSizes)[i] : 0;
+      itemSize = spineSizes ? (*spineSizes)[i % batchSize] : 0;
       if (itemSize == 0) {
         const std::string path = FsHelpers::normalisePath(spineEntry.href);
         if (!zip.getInflatedFileSize(path.c_str(), &itemSize)) {
@@ -412,24 +391,11 @@ void BookMetadataCache::createTocEntry(const std::string& title, const std::stri
 
   int16_t spineIndex = -1;
 
-  if (useSpineHrefIndex) {
-    uint64_t targetHash = fnvHash64(href);
-    uint16_t targetLen = static_cast<uint16_t>(href.size());
-
-    auto it =
-        std::lower_bound(spineHrefIndex.begin(), spineHrefIndex.end(), SpineHrefIndexEntry{targetHash, targetLen, 0},
-                         [](const SpineHrefIndexEntry& a, const SpineHrefIndexEntry& b) {
-                           return a.hrefHash < b.hrefHash || (a.hrefHash == b.hrefHash && a.hrefLen < b.hrefLen);
-                         });
-
-    while (it != spineHrefIndex.end() && it->hrefHash == targetHash && it->hrefLen == targetLen) {
-      spineIndex = it->spineIndex;
-      break;
-    }
-
-    if (spineIndex == -1) {
-      LOG_DBG("BMC", "createTocEntry: Could not find spine item for TOC href %s", href.c_str());
-    }
+  if (spineHrefIndex) {
+    const SpineHrefIndexEntry key(fnvHash64(href), href.size(), 0);
+    const auto& index = *spineHrefIndex;
+    const auto it = std::lower_bound(index.begin(), index.end(), key);
+    if (it != index.end() && !(key < *it)) spineIndex = it->spineIndex;
   } else {
     spineFile.seek(0);
     for (int i = 0; i < spineCount; i++) {
@@ -457,52 +423,117 @@ void BookMetadataCache::createTocEntry(const std::string& title, const std::stri
 
 /* ============= READING / LOADING FUNCTIONS ================ */
 
-bool BookMetadataCache::load() {
-  if (!Storage.openFileForRead("BMC", cachePath + bookBinFile, bookFile)) {
+namespace {
+template <typename T>
+bool readField(HalFile& file, T& value) {
+  return file.read(&value, sizeof(value)) == sizeof(value);
+}
+
+// Check lengths before resizing. A partial SD write can leave arbitrary bytes in a length field.
+bool readCacheString(HalFile& file, std::string& value, size_t limit) {
+  uint32_t length;
+  if (!readField(file, length) || length > 16384 || file.position() > limit || length > limit - file.position()) {
     return false;
   }
+  value.resize(length);
+  return !length || file.read(value.data(), length) == length;
+}
 
-  uint8_t version;
-  serialization::readPod(bookFile, version);
-  if (version != BOOK_CACHE_VERSION) {
-    LOG_DBG("BMC", "Cache version mismatch: expected %d, got %d", BOOK_CACHE_VERSION, version);
-    // Explicit close() required: member variable persists beyond function scope
+// Skip paths without constructing a temporary string for every chapter.
+bool readSizeRecord(HalFile& file, uint32_t& total, size_t limit) {
+  uint32_t len;
+  int16_t toc;
+  if (!readField(file, len)) return false;
+  const auto pos = file.position();
+  return pos <= limit && len <= limit - pos && file.seekCur(len) && readField(file, total) && readField(file, toc);
+}
+}  // namespace
+
+bool BookMetadataCache::load() {
+  loaded = false;
+  if (!Storage.openFileForRead("BMC", cachePath + bookBinFile, bookFile)) return false;
+  const auto invalid = [this]() {
     bookFile.close();
     return false;
-  }
+  };
+  const auto size = bookFile.size();
+  uint8_t version;
+  if (!readField(bookFile, version) || version != BOOK_CACHE_VERSION || !readField(bookFile, lutOffset) ||
+      !readField(bookFile, spineCount) || !readField(bookFile, tocCount) || lutOffset > size)
+    return invalid();
 
-  serialization::readPod(bookFile, lutOffset);
-  serialization::readPod(bookFile, spineCount);
-  serialization::readPod(bookFile, tocCount);
-
-  serialization::readString(bookFile, coreMetadata.title);
-  serialization::readString(bookFile, coreMetadata.author);
-  serialization::readString(bookFile, coreMetadata.language);
-  serialization::readString(bookFile, coreMetadata.coverItemHref);
-  serialization::readString(bookFile, coreMetadata.textReferenceHref);
-
-  // Cache cumulative spine sizes in RAM. The progress bar (every render) and percent
-  // jumps otherwise pay 2 seeks + a heap-allocating SpineEntry read per access. Spine
-  // entries are stored contiguously in index order immediately after the LUTs, so read
-  // them in a single sequential pass.
-  cumulativeSizes.clear();
-  cumulativeSizes.reserve(spineCount);
   const uint32_t lutSize = (static_cast<uint32_t>(spineCount) + tocCount) * sizeof(uint32_t);
-  bookFile.seek(lutOffset + lutSize);
-  for (uint16_t i = 0; i < spineCount; i++) {
-    cumulativeSizes.push_back(readSpineEntry(bookFile).cumulativeSize);
-  }
+  if (lutSize > size - lutOffset || !readCacheString(bookFile, coreMetadata.title, lutOffset) ||
+      !readCacheString(bookFile, coreMetadata.author, lutOffset) ||
+      !readCacheString(bookFile, coreMetadata.language, lutOffset) ||
+      !readCacheString(bookFile, coreMetadata.coverItemHref, lutOffset) ||
+      !readCacheString(bookFile, coreMetadata.textReferenceHref, lutOffset) || bookFile.position() != lutOffset ||
+      !bookFile.seek(lutOffset + lutSize))
+    return invalid();
 
+  windowStarts.clear();
+  bookSize = 0;
+  windowFirst = -1;
+  windowStarts.reserve((spineCount + SIZE_WINDOW - 1) / SIZE_WINDOW);
+  for (uint16_t i = 0; i < spineCount; i++) {
+    if (i % SIZE_WINDOW == 0) windowStarts.push_back(bookSize);
+    const auto previous = bookSize;
+    if (!readSizeRecord(bookFile, bookSize, size) || bookSize < previous) return invalid();
+    if (i < SIZE_WINDOW) window[i] = bookSize;
+  }
+  windowFirst = 0;
   loaded = true;
   LOG_DBG("BMC", "Loaded cache data: %d spine, %d TOC entries", spineCount, tocCount);
   return true;
 }
 
 uint32_t BookMetadataCache::getCumulativeSize(const int index) const {
-  if (index < 0 || index >= static_cast<int>(cumulativeSizes.size())) {
+  if (!loaded || index < 0 || index >= spineCount) {
     return 0;
   }
-  return cumulativeSizes[index];
+  // Window edges come from RAM, so a page at a window's first item does not read the one before.
+  if (index == spineCount - 1) return bookSize;
+  const int first = index / SIZE_WINDOW * SIZE_WINDOW;
+  if (index - first == SIZE_WINDOW - 1) return windowStarts[index / SIZE_WINDOW + 1];
+  std::lock_guard<std::mutex> lock(sizeWindowLock);
+  // A failed read answers the total before the window.
+  if (windowFirst != first && !fillWindow(first)) return windowStarts[index / SIZE_WINDOW];
+  return window[index - first];
+}
+
+bool BookMetadataCache::fillWindow(const int first) const {
+  windowFirst = -1;
+  // Own handle: getSpineEntry() moves bookFile.
+  HalFile file;
+  uint32_t pos = 0;
+  if (!Storage.openFileForRead("BMC", cachePath + bookBinFile, file)) return false;
+  const auto size = file.size();
+  bool ok = file.seek(lutOffset + sizeof(uint32_t) * first) && readField(file, pos) && pos < size && file.seek(pos);
+  uint32_t previous = windowStarts[first / SIZE_WINDOW];
+  const uint32_t upper = first + SIZE_WINDOW >= spineCount ? bookSize : windowStarts[first / SIZE_WINDOW + 1];
+  for (int i = 0; ok && i < SIZE_WINDOW && first + i < spineCount; i++) {
+    ok = readSizeRecord(file, window[i], size) && window[i] >= previous && window[i] <= upper;
+    previous = window[i];
+  }
+  ok = ok && previous == upper;
+  if (ok) windowFirst = first;
+  return ok;
+}
+
+int BookMetadataCache::getSpineIndexForSize(const uint32_t size) const {
+  if (!loaded || spineCount == 0 || size > bookSize) return -1;
+  // windowStarts[w] is the total through item w * SIZE_WINDOW - 1, so the answer lies in the window
+  // before the first start that reaches `size`. Its last total comes from RAM and always reaches it.
+  const auto next = std::lower_bound(windowStarts.begin() + 1, windowStarts.end(), size);
+  const int first = static_cast<int>(next - windowStarts.begin() - 1) * SIZE_WINDOW;
+  const int last = std::min<int>(spineCount, first + SIZE_WINDOW) - 1;
+  std::lock_guard<std::mutex> lock(sizeWindowLock);
+  // One refill attempt; on failure every total in the window falls back below `size`, as before.
+  if (windowFirst != first && !fillWindow(first)) return last;
+  for (int i = first; i < last; i++) {
+    if (window[i - first] >= size) return i;
+  }
+  return last;
 }
 
 BookMetadataCache::SpineEntry BookMetadataCache::getSpineEntry(const int index) {
@@ -516,11 +547,9 @@ BookMetadataCache::SpineEntry BookMetadataCache::getSpineEntry(const int index) 
     return {};
   }
 
-  // Seek to spine LUT item, read from LUT and get out data
-  bookFile.seek(lutOffset + sizeof(uint32_t) * index);
-  uint32_t spineEntryPos;
-  serialization::readPod(bookFile, spineEntryPos);
-  bookFile.seek(spineEntryPos);
+  uint32_t pos;
+  if (!bookFile.seek(lutOffset + sizeof(uint32_t) * index) || !readField(bookFile, pos) || !bookFile.seek(pos))
+    return {};
   return readSpineEntry(bookFile);
 }
 
@@ -535,16 +564,26 @@ BookMetadataCache::TocEntry BookMetadataCache::getTocEntry(const int index) {
     return {};
   }
 
-  // Seek to TOC LUT item, read from LUT and get out data
-  bookFile.seek(lutOffset + sizeof(uint32_t) * spineCount + sizeof(uint32_t) * index);
-  uint32_t tocEntryPos;
-  serialization::readPod(bookFile, tocEntryPos);
-  bookFile.seek(tocEntryPos);
+  uint32_t pos;
+  if (!bookFile.seek(lutOffset + sizeof(uint32_t) * (spineCount + index)) || !readField(bookFile, pos) ||
+      !bookFile.seek(pos))
+    return {};
   return readTocEntry(bookFile);
 }
 
 BookMetadataCache::SpineEntry BookMetadataCache::readSpineEntry(HalFile& file) const {
-  return readSpineEntryFrom(file);
+  SpineEntry entry;
+  if (!readCacheString(file, entry.href, file.size()) || !readField(file, entry.cumulativeSize) ||
+      !readField(file, entry.tocIndex))
+    return {};
+  return entry;
 }
 
-BookMetadataCache::TocEntry BookMetadataCache::readTocEntry(HalFile& file) const { return readTocEntryFrom(file); }
+BookMetadataCache::TocEntry BookMetadataCache::readTocEntry(HalFile& file) const {
+  TocEntry entry;
+  const auto size = file.size();
+  if (!readCacheString(file, entry.title, size) || !readCacheString(file, entry.href, size) ||
+      !readCacheString(file, entry.anchor, size) || !readField(file, entry.level) || !readField(file, entry.spineIndex))
+    return {};
+  return entry;
+}

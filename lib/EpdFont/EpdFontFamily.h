@@ -1,4 +1,6 @@
 #pragma once
+#include <optional>
+
 #include "EpdFont.h"
 
 class EpdFontFamily {
@@ -26,9 +28,17 @@ class EpdFontFamily {
   ~EpdFontFamily() = default;
   void getTextDimensions(const char* string, int* w, int* h, Style style = REGULAR) const;
   const EpdFontData* getData(Style style = REGULAR) const;
-  const EpdGlyph* getGlyph(uint32_t cp, Style style = REGULAR) const;
-  const EpdGlyph* getGlyphMetrics(uint32_t cp, EpdGlyph& solidFallback, Style style = REGULAR) const {
-    return getFont(style)->getGlyphMetrics(cp, solidFallback);
+  const EpdGlyph* getGlyph(uint32_t cp, EpdGlyph& scratch, Style style = REGULAR) const;
+  // FreeInk UI reads metrics by value. Never return a pointer into temporary scratch storage.
+  std::optional<EpdGlyph> getGlyph(uint32_t cp, Style style = REGULAR) const {
+    EpdGlyph scratch;
+    const auto* glyph = getGlyph(cp, scratch, style);
+    if (!glyph) return std::nullopt;
+    return *glyph;
+  }
+  const EpdGlyph* getGlyphMetrics(uint32_t cp, EpdGlyph& solidFallback, Style style = REGULAR,
+                                  uint32_t* index = nullptr) const {
+    return getFont(style)->getGlyphMetrics(cp, solidFallback, index);
   }
   /// Returns true if the resolved style's font can render `cp` directly
   /// (interval coverage only — see EpdFont::hasCodepoint).

@@ -22,6 +22,7 @@ class XtcReaderActivity final : public Activity {
   ReaderPluginSession pluginSession;
   std::shared_ptr<Xtc> xtc;
   std::string stableBookId;
+  bool progressReadFailed = false;
 
   uint32_t currentPage = 0;
   int pagesUntilFullRefresh = 0;

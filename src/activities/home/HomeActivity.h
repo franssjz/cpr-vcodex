@@ -21,6 +21,11 @@ class HomeActivity final : public Activity {
   bool recentsLoading = false;
   bool recentsLoaded = false;
   bool firstRenderDone = false;
+  unsigned long chargeIdleSince = 0;
+  unsigned long chargeLastProbe = 0;
+  size_t chargeBook = 0;
+  bool chargeShelfChecked = false;
+  bool prepareWhileCharging();
   bool hasOpdsServers = false;
   bool hasPlugins = false;
   // The home "library" slot (index 2) shows Plugins when any plugin is

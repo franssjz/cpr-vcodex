@@ -1,5 +1,6 @@
 #include "Txt.h"
 
+#include <CoverCacheWriter.h>
 #include <Epub/BookMetadataCache.h>
 #include <FsHelpers.h>
 #include <JpegToBmpConverter.h>
@@ -143,61 +144,62 @@ bool Txt::generateCoverBmp() const {
   if (FsHelpers::hasBmpExtension(coverImagePath)) {
     // Copy BMP file to cache
     LOG_DBG("TXT", "Copying BMP cover image to cache");
-    HalFile src, dst;
+    HalFile src;
     if (!Storage.openFileForRead("TXT", coverImagePath, src)) {
       return false;
     }
-    if (!Storage.openFileForWrite("TXT", getCoverBmpPath(), dst)) {
+    CoverCacheWriter dst("TXT", getCoverBmpPath());
+    if (!dst.open()) {
       return false;
     }
     uint8_t buffer[1024];
     while (src.available()) {
       size_t bytesRead = src.read(buffer, sizeof(buffer));
-      dst.write(buffer, bytesRead);
+      if (!bytesRead || bytesRead > sizeof(buffer) || dst.write(buffer, bytesRead) != bytesRead) return false;
     }
+    if (!dst.publish(src.position() == src.size())) return false;
     src.close();
-    dst.close();
     LOG_DBG("TXT", "Copied BMP cover to cache");
     return true;
   } else if (FsHelpers::hasJpgExtension(coverImagePath)) {
     // Convert JPG/JPEG to BMP (same approach as Epub)
     LOG_DBG("TXT", "Generating BMP from JPG cover image");
-    HalFile coverJpg, coverBmp;
+    HalFile coverJpg;
     if (!Storage.openFileForRead("TXT", coverImagePath, coverJpg)) {
       return false;
     }
-    if (!Storage.openFileForWrite("TXT", getCoverBmpPath(), coverBmp)) {
+    CoverCacheWriter coverBmp("TXT", getCoverBmpPath());
+    if (!coverBmp.open()) {
       coverJpg.close();
       return false;
     }
-    const bool success = JpegToBmpConverter::jpegFileToBmpStream(coverJpg, coverBmp);
+    bool success = JpegToBmpConverter::jpegFileToBmpStream(coverJpg, coverBmp);
     coverJpg.close();
-    coverBmp.close();
+    success = coverBmp.publish(success);
 
     if (!success) {
       LOG_ERR("TXT", "Failed to generate BMP from JPG cover image");
-      Storage.remove(getCoverBmpPath().c_str());
     } else {
       LOG_DBG("TXT", "Generated BMP from JPG cover image");
     }
     return success;
   } else if (FsHelpers::hasPngExtension(coverImagePath)) {
     LOG_DBG("TXT", "Generating BMP from PNG cover image");
-    HalFile coverPng, coverBmp;
+    HalFile coverPng;
     if (!Storage.openFileForRead("TXT", coverImagePath, coverPng)) {
       return false;
     }
-    if (!Storage.openFileForWrite("TXT", getCoverBmpPath(), coverBmp)) {
+    CoverCacheWriter coverBmp("TXT", getCoverBmpPath());
+    if (!coverBmp.open()) {
       coverPng.close();
       return false;
     }
-    const bool success = PngToBmpConverter::pngFileToBmpStream(coverPng, coverBmp);
+    bool success = PngToBmpConverter::pngFileToBmpStream(coverPng, coverBmp);
     coverPng.close();
-    coverBmp.close();
+    success = coverBmp.publish(success);
 
     if (!success) {
       LOG_ERR("TXT", "Failed to generate BMP from PNG cover image");
-      Storage.remove(getCoverBmpPath().c_str());
     } else {
       LOG_DBG("TXT", "Generated BMP from PNG cover image");
     }
@@ -261,8 +263,9 @@ bool Txt::convertCoverImageToBmp(const std::string& imagePath, const std::string
   const bool isPng = FsHelpers::hasPngExtension(imagePath);
   if (!isBmp && !isJpg && !isPng) return false;
 
-  HalFile src, dst;
-  if (!Storage.openFileForRead("TXT", imagePath, src) || !Storage.openFileForWrite("TXT", destBmpPath, dst)) {
+  HalFile src;
+  CoverCacheWriter dst("TXT", destBmpPath);
+  if (!Storage.openFileForRead("TXT", imagePath, src) || !dst.open()) {
     return false;
   }
 
@@ -297,13 +300,7 @@ bool Txt::convertCoverImageToBmp(const std::string& imagePath, const std::string
   }
 
   src.close();
-  dst.close();
-
-  if (!success) {
-    Storage.remove(destBmpPath.c_str());
-  }
-
-  return success;
+  return dst.publish(success);
 }
 
 bool Txt::streamTxtToHtml(const std::string& filepath, Print& out) {

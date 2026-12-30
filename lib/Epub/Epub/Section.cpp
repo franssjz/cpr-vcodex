@@ -5,6 +5,7 @@
 #include <HalStorage.h>
 #include <Logging.h>
 #include <Memory.h>
+#include <OwnedFileSwap.h>
 #include <Serialization.h>
 
 #include <algorithm>
@@ -43,7 +44,8 @@ namespace {
 //      upstream 45) so every existing cache rebuilds once.
 // v53: upstream spacing, indentation and paragraph continuity, retaining fork
 //      table fragments, ruby storage and highlight layout flags.
-constexpr uint8_t SECTION_FILE_VERSION = 53;
+// v54: corrected justification and Arabic AE shaping.
+constexpr uint8_t SECTION_FILE_VERSION = 55;
 // Written into the version field while a build is in progress; patched to
 // SECTION_FILE_VERSION only when the build is finalized. An abandoned /
 // crash-interrupted .bin therefore carries version 0, which loadSectionFile rejects
@@ -143,6 +145,7 @@ void Section::writeSectionFileHeader(const ReaderRenderSpec& spec) {
 }
 
 bool Section::loadSectionFile(const ReaderRenderSpec& spec) {
+  if (!OwnedFileSwap::recover(filePath)) return false;
   if (!Storage.openFileForRead("SCT", filePath, file)) {
     return false;
   }
@@ -198,8 +201,8 @@ bool Section::loadSectionFile(const ReaderRenderSpec& spec) {
         spec.focusReadingEnabled != fileFocusReadingEnabled || spec.characterSpacing != fileCharacterSpacing ||
         spec.wordSpacingPercent != fileWordSpacingPercent) {
       file.close();
-      LOG_ERR("SCT", "Deserialization failed: Parameters do not match");
-      clearCache();
+      // Keep the previous layout until its replacement has committed.
+      LOG_DBG("SCT", "Rebuilding section for changed parameters");
       return false;
     }
   }
@@ -237,6 +240,8 @@ bool Section::loadSectionFile(const ReaderRenderSpec& spec) {
 
 // Your updated class method (assuming you are using the 'SD' object, which is a wrapper for a specific filesystem)
 bool Section::clearCache() const {
+  const auto previous = filePath + ".prev";
+  if (Storage.exists(previous.c_str()) && !Storage.remove(previous.c_str())) return false;
   const std::string tmpBin = binTmpPath();
   if (Storage.exists(tmpBin.c_str())) {
     Storage.remove(tmpBin.c_str());
@@ -337,7 +342,7 @@ bool Section::startBuild(const ReaderRenderSpec& spec, const std::function<void(
       streamed = epub->readItemContentsToStream(localPath, tmpHtml, 8192);
       fileSize = tmpHtml.size();
       // Explicitly close() file before calling Storage.remove()
-      tmpHtml.close();
+      if (!tmpHtml.close()) streamed = false;
 
       // If streaming failed, remove the incomplete file immediately
       if (!streamed && Storage.exists(tmpHtmlPath.c_str())) {
@@ -369,6 +374,12 @@ bool Section::startBuild(const ReaderRenderSpec& spec, const std::function<void(
   }
   // Header is written with the incomplete-version sentinel; finalizeBuild() commits it.
   writeSectionFileHeader(spec);
+  if (file.position() != HEADER_SIZE) {
+    file.close();
+    Storage.remove(binTmpPath().c_str());
+    if (!htmlCached) Storage.remove(tmpHtmlPath.c_str());
+    return false;
+  }
 
   auto ctx = makeUniqueNoThrow<BuildContext>();
   if (!ctx) {
@@ -494,7 +505,7 @@ bool Section::hasHtmlCache() const {
 std::optional<uint16_t> Section::findAnchorDuringBuild(const std::string& anchor) const {
   if (!build_ || !build_->parser) return std::nullopt;
   for (const auto& [key, page] : build_->parser->getAnchors()) {
-    if (key == anchor) return page;
+    if (key == anchor && page < builtPageCount_) return page;
   }
   return std::nullopt;
 }
@@ -579,9 +590,14 @@ bool Section::commitBuildFile(const uint8_t version, const uint32_t bytesConsume
   // partial, skip anchors that landed on the incomplete trailing page the suspend drops.
   const uint32_t anchorMapOffset = file.position();
   const auto& anchors = build_->parser->getAnchors();
+  size_t anchorBytes = sizeof(uint16_t);
   uint16_t anchorCount = 0;
   for (const auto& [anchor, page] : anchors) {
-    if (!asPartial || page < builtPageCount_) anchorCount++;
+    if (!asPartial || page < builtPageCount_) {
+      if (anchorCount == UINT16_MAX) return failCommit();
+      anchorBytes += sizeof(uint32_t) + anchor.size() + sizeof(page);
+      ++anchorCount;
+    }
   }
   serialization::writePod(file, anchorCount);
   for (const auto& [anchor, page] : anchors) {
@@ -614,7 +630,14 @@ bool Section::commitBuildFile(const uint8_t version, const uint32_t bytesConsume
   }
 
   // Patch header with the built page count and section offsets...
-  file.seek(HEADER_SIZE - sizeof(uint32_t) * 5 - sizeof(builtPageCount_));
+  const size_t expected =
+      visibleLutFileOffset + build_->lut.size() * sizeof(uint32_t) + (asPartial ? 2 * sizeof(uint32_t) : 0);
+  const size_t count = build_->lut.size();
+  if (anchorMapOffset != lutOffset + count * sizeof(uint32_t) || paragraphLutOffset != anchorMapOffset + anchorBytes ||
+      liLutFileOffset != paragraphLutOffset + sizeof(uint16_t) + count * (sizeof(uint32_t) + sizeof(uint16_t)) ||
+      visibleLutFileOffset != liLutFileOffset + count * sizeof(uint16_t) || file.position() != expected ||
+      !file.seek(HEADER_SIZE - sizeof(uint32_t) * 5 - sizeof(builtPageCount_)))
+    return failCommit();
   serialization::writePod(file, builtPageCount_);
   serialization::writePod(file, lutOffset);
   serialization::writePod(file, anchorMapOffset);
@@ -623,18 +646,9 @@ bool Section::commitBuildFile(const uint8_t version, const uint32_t bytesConsume
   serialization::writePod(file, visibleLutFileOffset);
   // ...then commit by overwriting the sentinel version with the real one. Writing the
   // version last makes it the commit point: a crash before here leaves version 0.
-  file.seek(0);
-  serialization::writePod(file, version);
-  // Explicit close() required: member variable persists beyond function scope
-  file.close();
-
-  // Swap into place. A crash between remove and rename loses the old file but keeps a
-  // fully-committed tmp; the next build just removes it and rebuilds.
-  if (Storage.exists(filePath.c_str())) {
-    Storage.remove(filePath.c_str());
-  }
-  if (!Storage.rename(binTmpPath().c_str(), filePath.c_str())) {
-    LOG_ERR("SCT", "Failed to move built section into place");
+  if (file.position() != HEADER_SIZE || !file.seek(0) || file.write(&version, sizeof(version)) != sizeof(version))
+    return failCommit();
+  if (!file.close() || !OwnedFileSwap::promote("SCT", binTmpPath(), filePath, expected)) {
     Storage.remove(binTmpPath().c_str());
     return false;
   }
@@ -664,7 +678,7 @@ bool Section::finalizeBuild() {
   if (build_->cssParser) build_->cssParser->clear();
   build_.reset();
   if (!committed) {
-    // commitBuildFile removed filePath before the failed swap, so nothing valid remains.
+    // Discard the failed in-memory build. The prior file can be reloaded on reopen.
     partial_ = false;
     partialPageCount_ = 0;
     pageCount = 0;
@@ -675,6 +689,8 @@ bool Section::finalizeBuild() {
   partial_ = false;
   partialPageCount_ = 0;
   pageCount = builtPageCount_;
+  // Layout caches can fragment the space needed for the page bitmap prewarm.
+  if (auto* fontCache = renderer.getFontCacheManager()) fontCache->releaseSdFontCaches();
   return true;
 }
 
@@ -726,9 +742,8 @@ void Section::abandonBuild() {
     file.close();
     Storage.remove(binTmpPath().c_str());
   }
-  // A parse error would recur against the same HTML, so drop any partial too -- resuming
-  // from it would just re-enter the failing build every open.
-  if (Storage.exists(filePath.c_str())) {
+  // Drop only the partial that led to a failed resume, never an older complete layout.
+  if (partial_ && Storage.exists(filePath.c_str())) {
     Storage.remove(filePath.c_str());
   }
   if (!build_->reusedHtml && Storage.exists(build_->tmpHtmlPath.c_str())) {

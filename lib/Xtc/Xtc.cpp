@@ -8,6 +8,7 @@
 #include "Xtc.h"
 
 #include <Bitmap.h>
+#include <CoverCacheWriter.h>
 #include <HalStorage.h>
 #include <Logging.h>
 #include <freertos/FreeRTOS.h>
@@ -186,8 +187,8 @@ bool Xtc::generateCoverBmp() const {
   }
 
   // Create BMP file
-  HalFile coverBmp;
-  if (!Storage.openFileForWrite("XTC", getCoverBmpPath(), coverBmp)) {
+  CoverCacheWriter coverBmp("XTC", getCoverBmpPath());
+  if (!coverBmp.open()) {
     LOG_DBG("XTC", "Failed to create cover BMP file");
     return false;
   }
@@ -272,6 +273,7 @@ bool Xtc::generateCoverBmp() const {
       }
     }
   }
+  if (!coverBmp.publish(true)) return false;
   LOG_DBG("XTC", "Generated cover BMP: %s", getCoverBmpPath().c_str());
   return true;
 }
@@ -333,14 +335,16 @@ bool Xtc::generateThumbBmpToPath(int width, int height, const std::string& thumb
     // Page is already small enough, just use cover.bmp
     // Copy cover.bmp to thumb.bmp
     if (generateCoverBmp()) {
-      HalFile src, dst;
+      HalFile src;
       if (Storage.openFileForRead("XTC", getCoverBmpPath(), src)) {
-        if (Storage.openFileForWrite("XTC", thumbPath, dst)) {
+        CoverCacheWriter dst("XTC", thumbPath);
+        if (dst.open()) {
           uint8_t buffer[512];
           while (src.available()) {
             size_t bytesRead = src.read(buffer, sizeof(buffer));
-            dst.write(buffer, bytesRead);
+            if (!bytesRead || bytesRead > sizeof(buffer) || dst.write(buffer, bytesRead) != bytesRead) return false;
           }
+          return dst.publish(src.position() == src.size());
         }
       }
       LOG_DBG("XTC", "Copied cover to thumb (no scaling needed)");
@@ -379,8 +383,8 @@ bool Xtc::generateThumbBmpToPath(int width, int height, const std::string& thumb
   }
 
   // Create thumbnail BMP file - use 1-bit format for fast home screen rendering (no gray passes)
-  HalFile thumbBmp;
-  if (!Storage.openFileForWrite("XTC", thumbPath, thumbBmp)) {
+  CoverCacheWriter thumbBmp("XTC", thumbPath);
+  if (!thumbBmp.open()) {
     LOG_DBG("XTC", "Failed to create thumb BMP file");
     return false;
   }
@@ -494,6 +498,7 @@ bool Xtc::generateThumbBmpToPath(int width, int height, const std::string& thumb
     thumbBmp.write(rowBuffer, rowSize);
     yieldDuringThumbnail(rowsSinceYield);
   }
+  if (!thumbBmp.publish(true)) return false;
   LOG_DBG("XTC", "Generated thumb BMP (%dx%d): %s", thumbWidth, thumbHeight, thumbPath.c_str());
   return true;
 }

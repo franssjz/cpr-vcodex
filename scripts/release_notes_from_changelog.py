@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 
 
-TAG_RE = re.compile(r"^(\d+\.\d+\.\d+\.\d+)-cpr-vcodex$")
+TAG_RE = re.compile(r"^(2\.1\.0|\d+\.\d+\.\d+\.\d+)-cpr-vcodex$")
 BREAK_RE = re.compile(r"\s*<br\s*/?>\s*", re.IGNORECASE)
 
 

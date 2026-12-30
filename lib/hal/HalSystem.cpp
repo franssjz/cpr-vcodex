@@ -3,6 +3,7 @@
 #include <string>
 
 #include "Arduino.h"
+#include "C3CrashDiagnostics.h"
 #include "HalStorage.h"
 #include "Logging.h"
 #include "esp_debug_helpers.h"
@@ -19,6 +20,9 @@
 
 extern const char CPR_CROSSPOINT_VERSION[];
 
+#if CONFIG_IDF_TARGET_ESP32C3
+RTC_NOINIT_ATTR uint32_t crashMepc, crashMcause, crashMtval;
+#endif
 RTC_NOINIT_ATTR char panicMessage[256];
 RTC_NOINIT_ATTR HalSystem::StackFrame panicStack[MAX_PANIC_STACK_DEPTH];
 // RTC_NOINIT is undefined on cold boot. Only this exact value proves that the
@@ -32,6 +36,11 @@ void __real_panic_print_backtrace(const void* frame, int core);
 
 static DRAM_ATTR const char PANIC_REASON_UNKNOWN[] = "(unknown panic reason)";
 void IRAM_ATTR __wrap_panic_abort(const char* message) {
+#if CONFIG_IDF_TARGET_ESP32C3
+  crashMepc = crashMcause = crashMtval = 0;
+  C3CrashDiagnostics::clear();
+#endif
+
   if (!message) message = PANIC_REASON_UNKNOWN;
   // IRAM-safe bounded copy (strncpy is not IRAM-safe in panic context)
   int i = 0;
@@ -62,6 +71,15 @@ void IRAM_ATTR __wrap_panic_print_backtrace(const void* frame, int core) {
 #else
   const uint32_t sp = (uint32_t)((XtExcFrame*)frame)->a1;
 #endif
+
+#if CONFIG_IDF_TARGET_ESP32C3
+  const auto& regs = *static_cast<const esp_cpu_frame_t*>(frame);
+  crashMepc = regs.mepc;
+  crashMcause = regs.mcause;
+  crashMtval = regs.mtval;
+  C3CrashDiagnostics::capture(regs);
+  panicCaptureMarker = PANIC_CAPTURE_MAGIC;
+#endif
   constexpr uint32_t captureBytes = 1024;
   if (!esp_stack_ptr_is_sane(sp) || sp > UINT32_MAX - captureBytes ||
       !esp_ptr_in_dram(reinterpret_cast<const void*>(sp + captureBytes - 1))) {
@@ -91,6 +109,10 @@ void IRAM_ATTR __wrap_panic_print_backtrace(const void* frame, int core) {
 namespace HalSystem {
 
 void begin() {
+#if CONFIG_IDF_TARGET_ESP32C3
+  C3CrashDiagnostics::begin();
+#endif
+
   // On a panic reboot, preserve diagnostics until checkPanic() has tried to write them to the SD card.
   // Ordinary boots clear any stale retained diagnostics.
   if (!isRebootFromPanic()) {
@@ -128,6 +150,11 @@ void checkPanic() {
 }
 
 void clearPanic() {
+#if CONFIG_IDF_TARGET_ESP32C3
+  crashMepc = crashMcause = crashMtval = 0;
+  C3CrashDiagnostics::clear();
+#endif
+
   panicCaptureMarker = 0;
   panicMessage[0] = '\0';
   for (size_t i = 0; i < MAX_PANIC_STACK_DEPTH; i++) {
@@ -172,6 +199,10 @@ std::string getPanicInfo(bool full) {
     // the reason and stack come back empty; the reset cause is then the only
     // way to tell those apart from a true panic.
     info += "\n\nReset reason: " + std::string(resetReasonName(esp_reset_reason()));
+
+#if CONFIG_IDF_TARGET_ESP32C3
+    C3CrashDiagnostics::append(info, crashMepc, crashMcause, crashMtval);
+#endif
     info += "\n\nPanic reason: " + std::string(panicMessage);
     info += "\n\nLast logs:\n" + getLastLogs();
     info += "\n\nStack memory:\n";

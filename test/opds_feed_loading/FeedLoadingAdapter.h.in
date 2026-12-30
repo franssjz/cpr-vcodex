@@ -10,11 +10,18 @@
 
 #include "TestState.h"
 #include "util/UrlUtils.h"
+#include "util/OpdsFeedError.h"
 
 // Only board, network, storage and rendering boundaries are stand-ins. The
 // activity methods below and the parser/URL implementations are production code.
 enum class StrId {
   STR_NO_SERVER_URL,
+  STR_FEED_SD_ERROR,
+  STR_FEED_INCOMPLETE,
+  STR_FEED_UNAUTHORIZED,
+  STR_FEED_REDIRECTED,
+  STR_FEED_SERVER_ERROR,
+  STR_FEED_UNREACHABLE,
   STR_FETCH_FEED_FAILED,
   STR_MEMORY_ERROR,
   STR_PARSE_FEED_FAILED,
@@ -27,6 +34,12 @@ using enum StrId;
 inline const char* tr(StrId id) {
   switch (id) {
     case STR_NO_SERVER_URL: return "No server URL";
+    case STR_FEED_SD_ERROR: return "SD_ERROR";
+    case STR_FEED_INCOMPLETE: return "INCOMPLETE";
+    case STR_FEED_UNAUTHORIZED: return "UNAUTHORIZED";
+    case STR_FEED_REDIRECTED: return "REDIRECTED";
+    case STR_FEED_SERVER_ERROR: return "SERVER_ERROR";
+    case STR_FEED_UNREACHABLE: return "UNREACHABLE";
     case STR_FETCH_FEED_FAILED: return "Failed to fetch feed";
     case STR_MEMORY_ERROR: return "Memory error";
     case STR_PARSE_FEED_FAILED: return "Failed to parse feed";
@@ -118,9 +131,11 @@ struct HttpDownloader {
   static constexpr uint32_t MIN_TLS_FREE_HEAP = 40000;
   static constexpr uint32_t MIN_TLS_MAX_ALLOC = 20000;
   using ProgressCallback = std::function<void(size_t, size_t)>;
+  struct ResponseInfo { int status; bool redirected; bool outOfMemory; };
   static DownloadError downloadToFile(const std::string& url, const std::string& destination,
                                      ProgressCallback, const bool*, const std::string& username,
-                                     const std::string& password) {
+                                     const std::string& password, const std::vector<int>&, bool, ResponseInfo* info) {
+    *info = {feedTest.status, feedTest.redirected, feedTest.oom};
     ++feedTest.downloadCalls;
     feedTest.events.emplace_back("http-start");
     feedTest.httpActive = true;
@@ -165,6 +180,7 @@ class OpdsBookBrowserActivity {
   std::vector<OpdsEntry> entries;
   std::vector<fui::ListItem> rowItems;
   std::string currentPath;
+  bool partialFeed = false;
   std::string searchTemplate;
   std::string errorMessage;
   std::string statusMessage;

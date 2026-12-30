@@ -6,6 +6,7 @@
 #include <I18n.h>
 #include <Logging.h>
 #include <ObfuscationUtils.h>
+#include <OwnedFileSwap.h>
 #include <Stream.h>
 
 #include <algorithm>
@@ -125,90 +126,12 @@ class JsonStreamWriter {
   bool ok_ = true;
 };
 
-bool copyVerifiedJsonTempToTarget(const char* moduleName, const char* tempPath, const char* targetPath,
-                                  const size_t expectedSize) {
-  HalFile source;
-  if (!Storage.openFileForRead(moduleName, tempPath, source)) {
-    return false;
-  }
-
-  HalFile target;
-  if (!Storage.openFileForWrite(moduleName, targetPath, target)) {
-    source.close();
-    return false;
-  }
-
-  uint8_t buffer[256];
-  size_t copied = 0;
-  bool complete = true;
-  while (true) {
-    const int readBytes = source.read(buffer, sizeof(buffer));
-    if (readBytes < 0) {
-      complete = false;
-      break;
-    }
-    if (readBytes == 0) {
-      break;
-    }
-
-    const size_t written = target.write(buffer, static_cast<size_t>(readBytes));
-    if (written != static_cast<size_t>(readBytes)) {
-      complete = false;
-      break;
-    }
-    copied += written;
-  }
-
-  target.flush();
-  target.close();
-  source.close();
-
-  if (!complete || copied != expectedSize) {
-    Storage.remove(targetPath);
-    return false;
-  }
-
-  HalFile verification;
-  if (!Storage.openFileForRead(moduleName, targetPath, verification)) {
-    Storage.remove(targetPath);
-    return false;
-  }
-  const bool sizeMatches = verification.fileSize64() == expectedSize;
-  verification.close();
-  if (!sizeMatches) {
-    Storage.remove(targetPath);
-    return false;
-  }
-
-  return true;
-}
-
 bool promoteJsonTempFile(const char* moduleName, const char* tempPath, const char* targetPath,
                          const size_t expectedSize) {
-  if (Storage.exists(targetPath) && !Storage.remove(targetPath)) {
-    Storage.remove(tempPath);
-    LOG_ERR(moduleName, "Could not remove JSON file before replace: %s", targetPath);
-    CPR_VCODEX_LOG_EVENT(moduleName, std::string("Could not remove JSON file before replace: ") + targetPath);
-    return false;
-  }
-
-  if (!Storage.rename(tempPath, targetPath)) {
-    LOG_ERR(moduleName, "Could not rename JSON temp file to final path: %s; trying checked copy", targetPath);
-    CPR_VCODEX_LOG_EVENT(moduleName, std::string("JSON temp rename failed; trying checked copy for ") + targetPath);
-
-    if (!copyVerifiedJsonTempToTarget(moduleName, tempPath, targetPath, expectedSize)) {
-      LOG_ERR(moduleName, "Could not promote JSON temp file to final path: %s", targetPath);
-      CPR_VCODEX_LOG_EVENT(moduleName,
-                           std::string("Could not promote JSON temp file; kept it for recovery: ") + tempPath);
-      return false;
-    }
-
-    Storage.remove(tempPath);
-    LOG_DBG(moduleName, "Recovered JSON replacement via checked copy: %s", targetPath);
-    CPR_VCODEX_LOG_EVENT(moduleName, std::string("Recovered JSON replacement via checked copy: ") + targetPath);
-  }
-
-  return true;
+  if (OwnedFileSwap::promote(moduleName, tempPath, targetPath, expectedSize)) return true;
+  LOG_ERR(moduleName, "Failed to replace JSON file: %s", targetPath);
+  CPR_VCODEX_LOG_EVENT(moduleName, std::string("Failed to replace JSON file: ") + targetPath);
+  return false;
 }
 
 bool saveJsonDocumentToFile(const char* moduleName, const char* path, const JsonDocument& doc) {
@@ -246,9 +169,7 @@ bool saveJsonDocumentToFile(const char* moduleName, const char* path, const Json
 
   const size_t expected = measureJson(doc);
   const size_t written = serializeJson(doc, file);
-  file.flush();
-  file.close();
-  if (written == 0 || written != expected) {
+  if (!file.close() || written == 0 || written != expected) {
     Storage.remove(tempPath);
     LOG_ERR(moduleName, "Incomplete JSON write for %s: %u/%u bytes", targetPath, static_cast<unsigned>(written),
             static_cast<unsigned>(expected));
@@ -669,6 +590,10 @@ bool loadSettingsDirect(CrossPointSettings& s, const JsonDocument& doc, bool* ne
   loadToggle("showHiddenFiles", s.showHiddenFiles);
   loadToggle("hideFileExtension", s.hideFileExtension);
   loadToggle("libraryUseMetadata", s.libraryUseMetadata);
+  loadToggle("nightSchedule", s.nightSchedule);
+  loadValue("nightStart", s.nightStart, 0, 23);
+  loadValue("nightEnd", s.nightEnd, 0, 23);
+  loadToggle("indexCharging", s.indexCharging);
   loadToggle("removeReadBooksFromRecents", s.removeReadBooksFromRecents);
 
   // Language: ISO code string for stability across enum reorders (upstream format).
@@ -1114,6 +1039,10 @@ bool JsonSettingsIO::saveSettings(const CrossPointSettings& s, const char* path)
   doc["hapticIntensity"] = s.hapticIntensity;
   doc["vibration"] = s.vibration;
   doc["libraryUseMetadata"] = s.libraryUseMetadata;
+  doc["nightSchedule"] = s.nightSchedule;
+  doc["nightStart"] = s.nightStart;
+  doc["nightEnd"] = s.nightEnd;
+  doc["indexCharging"] = s.indexCharging;
   doc["clockTimezone"] = s.clockTimezone;
   doc["clockDst"] = s.clockDst;
   doc["clockShowHeader"] = s.clockShowInHeader;
@@ -1724,6 +1653,14 @@ bool JsonSettingsIO::saveReadingStats(const ReadingStatsStore& store, const char
     writer.value(book.sessions);
     writer.literal(",\"lastSessionMs\":");
     writer.value(book.lastSessionMs);
+    if (book.pace.samples) {
+      writer.literal(",\"paceWords\":");
+      writer.value(book.pace.words);
+      writer.literal(",\"paceSeconds\":");
+      writer.value(book.pace.seconds);
+      writer.literal(",\"pacePages\":");
+      writer.value(book.pace.samples);
+    }
     writer.literal(",\"firstReadAt\":");
     writer.value(book.firstReadAt);
     writer.literal(",\"lastReadAt\":");
@@ -1751,9 +1688,7 @@ bool JsonSettingsIO::saveReadingStats(const ReadingStatsStore& store, const char
   }
   writer.literal("]}");
 
-  file.flush();
-  file.close();
-  if (!writer.ok() || writer.writtenBytes() == 0 || writer.writtenBytes() != writer.expectedBytes()) {
+  if (!file.close() || !writer.ok() || writer.writtenBytes() == 0 || writer.writtenBytes() != writer.expectedBytes()) {
     Storage.remove(tempPath);
     LOG_ERR("RST", "Incomplete JSON write for %s: %u/%u bytes", path, static_cast<unsigned>(writer.writtenBytes()),
             static_cast<unsigned>(writer.expectedBytes()));
@@ -1907,6 +1842,11 @@ bool JsonSettingsIO::loadReadingStatsDocument(ReadingStatsStore& store, const Js
     book.totalReadingMs = obj["totalReadingMs"] | static_cast<uint64_t>(0);
     book.sessions = obj["sessions"] | static_cast<uint32_t>(0);
     book.lastSessionMs = obj["lastSessionMs"] | static_cast<uint32_t>(0);
+    const BookReadingSpeed pace{obj["paceWords"] | uint32_t{0}, obj["paceSeconds"] | uint32_t{0},
+                                obj["pacePages"] | uint32_t{0}};
+    if (pace.samples && pace.words >= 15ULL * pace.samples && pace.seconds >= 4ULL * pace.samples &&
+        pace.seconds <= 180ULL * pace.samples && pace.words <= 15ULL * pace.seconds)
+      book.pace = pace;
     book.firstReadAt = obj["firstReadAt"] | static_cast<uint32_t>(0);
     book.lastReadAt = obj["lastReadAt"] | static_cast<uint32_t>(0);
     book.completedAt = obj["completedAt"] | static_cast<uint32_t>(0);

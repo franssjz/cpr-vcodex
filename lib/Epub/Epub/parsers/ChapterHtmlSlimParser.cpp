@@ -138,7 +138,7 @@ bool ChapterHtmlSlimParser::shouldAbortForLowMemory(const char* stage) {
 
   // Incremental pagination alternates with page rendering, which repopulates
   // glyph caches after startBuild() released them. Reclaim the registered safe
-  // caches before dropping CSS or rejecting layout: the allocation-level OOM
+  // caches before rejecting layout: the allocation-level OOM
   // recovery is never reached if this guard aborts first. These sinks preserve
   // SD-font advance tables used by the paragraph currently being laid out.
   if (!attemptedLayoutCacheReclaim) {
@@ -160,21 +160,6 @@ bool ChapterHtmlSlimParser::shouldAbortForLowMemory(const char* stage) {
       if (MemoryBudget::hasHeap(heap, SOFT_MIN_FREE_HEAP_FOR_TEXT_LAYOUT, SOFT_MIN_MAX_ALLOC_FOR_TEXT_LAYOUT)) {
         return false;
       }
-    }
-  }
-
-  if (cssParser && !cssParser->empty()) {
-    const auto beforeCssClear = heap;
-    const size_t ruleCount = cssParser->ruleCount();
-    cssParser->clear();
-    cssParser = nullptr;
-    const auto afterCssClear = MemoryBudget::snapshot();
-    LOG_DBG("EHP", "Dropped %u CSS rules during %s: free=%u->%u maxAlloc=%u->%u", static_cast<unsigned>(ruleCount),
-            stage, beforeCssClear.freeHeap, afterCssClear.freeHeap, beforeCssClear.maxAllocHeap,
-            afterCssClear.maxAllocHeap);
-    heap = afterCssClear;
-    if (MemoryBudget::hasHeap(heap, SOFT_MIN_FREE_HEAP_FOR_TEXT_LAYOUT, SOFT_MIN_MAX_ALLOC_FOR_TEXT_LAYOUT)) {
-      return false;
     }
   }
 
@@ -326,23 +311,22 @@ void ChapterHtmlSlimParser::updateEffectiveInlineStyle() {
   }
 }
 
-void ChapterHtmlSlimParser::flushPendingAnchor() {
-  if (pendingAnchorId.empty()) return;
+void ChapterHtmlSlimParser::resolveAnchorsThrough(uint32_t offset) {
+  while (!pendingAnchors.empty() && pendingAnchors.front().second <= offset) {
+    anchorData.emplace_back(std::move(pendingAnchors.front().first), static_cast<uint16_t>(completedPageCount));
+    pendingAnchors.pop_front();
+  }
+}
 
-  // If the pending anchor is a TOC chapter boundary, force a page break after the previous
-  // block is flushed so the chapter starts on a fresh page.
-  if (std::find(tocAnchors.begin(), tocAnchors.end(), pendingAnchorId) != tocAnchors.end()) {
-    if (currentPage && !currentPage->elements.empty()) {
+void ChapterHtmlSlimParser::flushPendingAnchor() {
+  if (!currentPage || currentPage->elements.empty()) return;
+  for (const auto& [id, offset] : pendingAnchors) {
+    if (offset == visibleTextOffset && std::find(tocAnchors.begin(), tocAnchors.end(), id) != tocAnchors.end()) {
       emitPage(lastBodyChildByteOffset);
-      if (!startNewPage("TOC anchor page break")) {
-        return;
-      }
+      startNewPage("TOC anchor page break");
+      return;
     }
   }
-
-  // Record deferred anchor after previous block is flushed (and any TOC page break)
-  anchorData.push_back({std::move(pendingAnchorId), static_cast<uint16_t>(completedPageCount)});
-  pendingAnchorId.clear();
 }
 
 void ChapterHtmlSlimParser::collectReferencedAnchor(const char* href) {
@@ -372,7 +356,7 @@ bool ChapterHtmlSlimParser::shouldRecordAnchor(const char* elementName, const st
   if (std::find(tocAnchors.begin(), tocAnchors.end(), anchor) != tocAnchors.end()) return true;
   if (isReferencedAnchor(anchor)) return true;
   if (isNonNavigableInlineElement(elementName)) return false;
-  return anchorData.size() < MAX_ANCHORS_PER_CHAPTER;
+  return anchorData.size() + pendingAnchors.size() < MAX_ANCHORS_PER_CHAPTER;
 }
 
 bool ChapterHtmlSlimParser::readImageDimensions(const std::string& resolvedPath, const std::string& cachedImagePath,
@@ -974,6 +958,11 @@ void ChapterHtmlSlimParser::emitBufferedTableAsFragments(BufferedTable& table) {
         nextRowIndex++;
       }
 
+      for (const auto& row : fragmentRows) {
+        for (const auto& cell : row.cells) {
+          for (const auto& line : cell.lines) resolveAnchorsThrough(line->lastWordOffset);
+        }
+      }
       auto tableFragment = std::unique_ptr<PageTableFragment>(new (std::nothrow) PageTableFragment(
           tableWidth, segment.columnCount, TABLE_CELL_PADDING, lineHeight, std::move(fragmentRows),
           table.blockStyle.leftInset(), currentPageNextY));
@@ -1127,10 +1116,7 @@ void ChapterHtmlSlimParser::emitHorizontalRule(const BlockStyle& blockStyle) {
   setCurrentPageVisibleOffset(visibleTextOffset);
   currentPageNextY = static_cast<int16_t>(currentPageNextY + ruleThickness + bottomSpacing);
 
-  if (!pendingAnchorId.empty()) {
-    anchorData.push_back({std::move(pendingAnchorId), static_cast<uint16_t>(completedPageCount)});
-    pendingAnchorId.clear();
-  }
+  resolveAnchorsThrough(visibleTextOffset);
 }
 
 void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char* name, const XML_Char** atts) {
@@ -1189,20 +1175,11 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
         styleAttr = atts[i + 1];
       } else if (strcmp(atts[i], "dir") == 0) {
         dirAttr = atts[i + 1];
-      } else if (strcmp(atts[i], "id") == 0) {
+      } else if (strcmp(atts[i], "id") == 0 || (strcmp(name, "a") == 0 && strcmp(atts[i], "name") == 0)) {
         const std::string idValue = atts[i + 1];
-        if (self->shouldRecordAnchor(name, idValue)) {
-          // Defer both anchor recording and TOC page breaks until startNewTextBlock,
-          // after the previous block is flushed to pages via makePages().
-          // Consecutive non-block elements can supply another ID before that happens;
-          // retain the displaced anchor instead of silently overwriting it.
-          if (!self->pendingAnchorId.empty()) {
-            self->flushPendingAnchor();
-          }
-          self->pendingAnchorId = idValue;
+        if (!idValue.empty() && self->shouldRecordAnchor(name, idValue)) {
+          self->pendingAnchors.emplace_back(idValue, self->visibleTextOffset);
         }
-      } else if (strcmp(atts[i], "dir") == 0) {
-        dirAttr = atts[i + 1];
       } else if (strcmp(atts[i], "hidden") == 0) {
         hasHiddenAttr = true;
       }
@@ -1617,6 +1594,7 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
                   return;
                 }
                 self->currentPage->elements.push_back(std::move(pageImage));
+                self->resolveAnchorsThrough(self->visibleTextOffset);
                 self->setCurrentPageVisibleOffset(self->visibleTextOffset);
                 self->currentPageNextY += displayHeight + imageMarginBottom;
 
@@ -2305,9 +2283,8 @@ void XMLCALL ChapterHtmlSlimParser::endElement(void* userData, const XML_Char* n
       entry.number[sizeof(entry.number) - 1] = '\0';
       strncpy(entry.href, self->currentFootnote.href, sizeof(entry.href) - 1);
       entry.href[sizeof(entry.href) - 1] = '\0';
-      int wordIndex =
-          self->wordsExtractedInBlock + (self->currentTextBlock ? static_cast<int>(self->currentTextBlock->size()) : 0);
-      self->pendingFootnotes.push_back({wordIndex, entry});
+      const char* fragment = strchr(entry.href, '#');
+      if (fragment && fragment[1]) self->pendingFootnotes.emplace_back(self->currentFootnoteLinkId, entry);
     }
     self->insideFootnoteLink = false;
     self->currentFootnoteLinkId = 0;
@@ -2582,10 +2559,7 @@ bool ChapterHtmlSlimParser::finishParse() {
       currentTextBlock.reset();
       return false;
     }
-    if (!pendingAnchorId.empty()) {
-      anchorData.push_back({std::move(pendingAnchorId), static_cast<uint16_t>(completedPageCount)});
-      pendingAnchorId.clear();
-    }
+    resolveAnchorsThrough(UINT32_MAX);
     emitPage(0u);
     currentPage.reset();
     currentTextBlock.reset();
@@ -2638,14 +2612,8 @@ void ChapterHtmlSlimParser::addLineToPage(std::unique_ptr<TextBlock> line, const
 
   setCurrentPageVisibleOffset(visibleOffset);
 
-  // Track cumulative words to assign footnotes to the page containing their anchor
+  resolveAnchorsThrough(line->lastWordOffset);
   wordsExtractedInBlock += line->wordCount();
-  auto footnoteIt = pendingFootnotes.begin();
-  while (footnoteIt != pendingFootnotes.end() && footnoteIt->first <= wordsExtractedInBlock) {
-    currentPage->addFootnote(footnoteIt->second.number, footnoteIt->second.href);
-    ++footnoteIt;
-  }
-  pendingFootnotes.erase(pendingFootnotes.begin(), footnoteIt);
 
   // Apply horizontal left inset (margin + padding) as x position offset
   const int16_t xOffset = line->getBlockStyle().leftInset();
@@ -2653,6 +2621,13 @@ void ChapterHtmlSlimParser::addLineToPage(std::unique_ptr<TextBlock> line, const
   const int rubyShift = line->getRubyShift(renderer.getFontAscenderSize(fontId));
   const int baseLineHeight = renderer.getLineHeight(fontId, lineCompression);
   for (const auto& link : line->takeLinkSpans()) {
+    // Match the source link rather than counting fragments created by hyphenation.
+    const auto note = std::find_if(pendingFootnotes.begin(), pendingFootnotes.end(),
+                                   [&](const auto& item) { return item.first == link.id; });
+    if (note != pendingFootnotes.end()) {
+      currentPage->addFootnote(note->second.number, note->second.href);
+      pendingFootnotes.erase(note);
+    }
     if (!currentPage->addLink(link.href, static_cast<int16_t>(xOffset + link.x),
                               static_cast<int16_t>(currentPageNextY + rubyShift - link.topLift), link.width,
                               static_cast<int16_t>(baseLineHeight + link.topLift))) {
@@ -2730,8 +2705,6 @@ void ChapterHtmlSlimParser::makePages(const bool includeLastLine) {
   // Trailing spacing and footnotes only apply when the block is finalized
   if (includeLastLine) {
     // Fallback: transfer any remaining pending footnotes to current page.
-    // Normally addLineToPage handles this via word-index tracking, but this catches
-    // edge cases where a footnote's word index equals the exact block size.
     if (!pendingFootnotes.empty() && currentPage) {
       for (const auto& [idx, fn] : pendingFootnotes) {
         currentPage->addFootnote(fn.number, fn.href);

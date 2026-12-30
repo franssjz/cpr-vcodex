@@ -17,6 +17,7 @@
 #include "fontIds.h"
 #include "network/HttpDownloader.h"
 #include "util/BookCacheUtils.h"
+#include "util/OpdsFeedError.h"
 #include "util/OpdsFilename.h"
 #include "util/PluginHttp.h"
 #include "util/StringUtils.h"
@@ -50,7 +51,8 @@ void OpdsBookBrowserActivity::activateIndex(const int index) {
 }
 
 void OpdsBookBrowserActivity::buildScreen(UiScreen& screen) {
-  screenHeader(screen, server.name.empty() ? tr(STR_OPDS_BROWSER) : server.name.c_str());
+  const char* title = server.name.empty() ? tr(STR_OPDS_BROWSER) : server.name.c_str();
+  screenHeader(screen, state == State::BROWSING && partialFeed ? tr(STR_FEED_PARTIAL) : title);
   if (!buildStatusScreen(screen, /*boldError=*/false, /*showDownloadTotal=*/true)) buildBrowsingScreen(screen);
 }
 
@@ -108,7 +110,7 @@ void OpdsBookBrowserActivity::fetchFeed(const std::string& path) {
   }
 
   std::string url = UrlUtils::buildUrl(server.url, path);
-  LOG_DBG("OPDS", "Fetching: %s", url.c_str());
+  LOG_DBG("OPDS", "Fetching catalog");
 
   // Adapted from CrossInk 6a45458f: separate the TLS and XML allocation peaks.
   // This also handles entry through an already-connected Wi-Fi session, which
@@ -128,7 +130,7 @@ void OpdsBookBrowserActivity::fetchFeed(const std::string& path) {
   if ((Storage.exists(FEED_TMP_PATH) && !Storage.remove(FEED_TMP_PATH)) ||
       !Storage.ensureDirectoryExists("/.crosspoint")) {
     LOG_ERR("OPDS", "Cannot prepare temporary feed");
-    fail(StrId::STR_FETCH_FEED_FAILED);
+    fail(StrId::STR_FEED_SD_ERROR);
     return;
   }
   // Match HttpDownloader's backend selection: C3 builds include wolfSSL for
@@ -143,18 +145,37 @@ void OpdsBookBrowserActivity::fetchFeed(const std::string& path) {
     return;
   }
 #endif
+  HttpDownloader::ResponseInfo response;
+  const bool ownServer = UrlUtils::sameOrigin(server.url, url);
+  const std::string empty;
   const auto download =
-      HttpDownloader::downloadToFile(url, FEED_TMP_PATH, nullptr, nullptr, server.username, server.password);
+      HttpDownloader::downloadToFile(url, FEED_TMP_PATH, nullptr, nullptr, ownServer ? server.username : empty,
+                                     ownServer ? server.password : empty, {}, false, &response);
+  std::string().swap(url);  // release before allocating the XML parser
   if (download != HttpDownloader::OK) {
-    LOG_ERR("OPDS", "Feed download failed: %d", static_cast<int>(download));
-    fail(StrId::STR_FETCH_FEED_FAILED);
+    LOG_ERR("OPDS", "Feed download failed: %d HTTP %d", static_cast<int>(download), response.status);
+    if (download == HttpDownloader::FILE_ERROR) return fail(StrId::STR_FEED_SD_ERROR);
+    if (response.outOfMemory) return fail(StrId::STR_MEMORY_ERROR);
+    if (response.status == 200) return fail(StrId::STR_FEED_INCOMPLETE);
+    switch (classifyFeedFailure(response.status, response.redirected)) {
+      case OpdsFeedError::Unreachable:
+        return fail(StrId::STR_FEED_UNREACHABLE);
+      case OpdsFeedError::Unauthorized:
+        return fail(StrId::STR_FEED_UNAUTHORIZED);
+      case OpdsFeedError::Redirected:
+        return fail(StrId::STR_FEED_REDIRECTED);
+      case OpdsFeedError::ServerError:
+        return fail(StrId::STR_FEED_SERVER_ERROR);
+      case OpdsFeedError::Other:
+        return fail(StrId::STR_FETCH_FEED_FAILED);
+    }
     return;
   }
 
   // downloadToFile has closed both its file and HTTP/TLS before Expat exists.
   if (!Storage.openFileForRead("OPDS", FEED_TMP_PATH, feedFile)) {
     LOG_ERR("OPDS", "Cannot open temporary feed");
-    fail(StrId::STR_FETCH_FEED_FAILED);
+    fail(StrId::STR_FEED_SD_ERROR);
     return;
   }
   constexpr size_t READ_CHUNK = 1024;
@@ -172,7 +193,7 @@ void OpdsBookBrowserActivity::fetchFeed(const std::string& path) {
     const int count = feedFile.read(buffer.get(), requested);
     if (count <= 0 || static_cast<size_t>(count) > requested) {
       LOG_ERR("OPDS", "Temporary feed read failed or ended early");
-      fail(StrId::STR_FETCH_FEED_FAILED);
+      fail(StrId::STR_FEED_SD_ERROR);
       return;
     }
     parser.write(buffer.get(), static_cast<size_t>(count));
@@ -196,7 +217,7 @@ void OpdsBookBrowserActivity::fetchFeed(const std::string& path) {
   searchTemplate = parser.getSearchTemplate();
   const auto& nextUrl = parser.getNextPageUrl();
   const auto& prevUrl = parser.getPrevPageUrl();
-  const bool feedTruncated = parser.truncated();
+  partialFeed = parser.truncated();
   // Reset selection before swapping in a potentially shorter feed.
   nav.reset();
   entries = std::move(parser).getEntries();
@@ -210,7 +231,7 @@ void OpdsBookBrowserActivity::fetchFeed(const std::string& path) {
   if (nextRowPresent) {
     entries.push_back(OpdsEntry{OpdsEntryType::NAVIGATION, tr(STR_NEXT_PAGE), "", nextUrl, ""});
   }
-  if (feedTruncated) {
+  if (partialFeed) {
     LOG_INF("OPDS", "Feed truncated to fit memory");
   }
 
@@ -267,7 +288,8 @@ void OpdsBookBrowserActivity::startBrowse() {
   {
     RenderLock lock(*this);
     releaseEntries();
-    searchTemplate.clear();
+    std::string().swap(searchTemplate);
+    partialFeed = false;
     prevRowPresent = nextRowPresent = false;
     nav.reset();
     state = State::LOADING;
@@ -282,8 +304,7 @@ void OpdsBookBrowserActivity::downloadBook(const OpdsEntry& book) {
   beginDownload(book.title);
 
   // Build full download URL relative to the current feed, not the root server URL
-  const std::string feedUrl = UrlUtils::buildUrl(server.url, currentPath);
-  std::string downloadUrl = UrlUtils::buildUrl(feedUrl, book.href);
+  std::string downloadUrl = UrlUtils::buildUrl(UrlUtils::buildUrl(server.url, currentPath), book.href);
   // Downloads land in a per-server directory: "<base>/<server name>", where
   // <base> is opdsDownloadFolder when set and "/opds" otherwise. On failure to
   // prepare the directory, fall back to SD root so the download is never lost.
@@ -309,10 +330,17 @@ void OpdsBookBrowserActivity::downloadBook(const OpdsEntry& book) {
   // The selected book data is now copied into the download URL, filename, and
   // status line. Reclaim the catalog while TLS owns its record buffers; reload
   // the current feed when the transfer finishes.
-  releaseEntries();
+  {
+    RenderLock lock(*this);
+    releaseEntries();
+    std::string().swap(searchTemplate);
+  }
+  std::string().swap(opdsDir);
 
   // downloadFile() (CatalogActivity) releases font caches and checks the TLS heap floor.
-  const auto result = downloadFile(downloadUrl, filename, server.username, server.password);
+  const auto result = UrlUtils::sameOrigin(server.url, downloadUrl)
+                          ? downloadFile(downloadUrl, filename, server.username, server.password)
+                          : downloadFile(downloadUrl, filename);
   if (result == HttpDownloader::OK) {
     clearBookCache(filename);
     library::markLibraryIndexDirty();

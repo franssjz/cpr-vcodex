@@ -1,0 +1,40 @@
+#pragma once
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <deque>
+#include <map>
+#include <string>
+
+// Inflated sizes of the archive's entries, by path. The batch lookup finds nothing, so every size
+// is looked up by path.
+inline std::map<std::string, uint32_t> zipEntrySizes;
+
+class ZipFile {
+ public:
+  struct SizeTarget {
+    uint64_t hash;
+    uint16_t len;
+    uint16_t index;
+  };
+
+  static uint64_t fnvHash64(const char*, size_t) { return 0; }
+  explicit ZipFile(const std::string&) {}
+  bool open() { return true; }
+  bool close() { return true; }
+  static inline size_t maxBatch = 0;
+  static inline size_t batches = 0;
+  int fillUncompressedSizes(std::deque<SizeTarget>& targets, std::deque<uint32_t>& sizes) {
+    maxBatch = std::max(maxBatch, std::max(targets.size(), sizes.size()));
+    ++batches;
+    return 0;  // Exercise the per-entry fallback too.
+  }
+
+  bool getInflatedFileSize(const char* path, size_t* size) const {
+    const auto it = zipEntrySizes.find(path);
+    if (it == zipEntrySizes.end()) return false;
+    *size = it->second;
+    return true;
+  }
+};

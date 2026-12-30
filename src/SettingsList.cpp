@@ -130,7 +130,7 @@ std::vector<StrId> buildLongPressMenuValues() {
 }
 
 std::vector<SettingInfo> getSettingsList(const SdCardFontRegistry* registry) {
-  static const std::vector<SettingInfo> baseList = [] {
+  auto v = [] {
     // Enum settings are persisted as numeric values. Assign these labels by enum
     // value so a reordered menu or enum cannot silently swap their behavior.
     std::vector<StrId> sleepScreenValues(CrossPointSettings::SLEEP_SCREEN_MODE_COUNT);
@@ -204,6 +204,12 @@ std::vector<SettingInfo> getSettingsList(const SdCardFontRegistry* registry) {
                             "antiGhostingExperimental", StrId::STR_CAT_DISPLAY),
         // Night mode / dark mode: one persisted flag ("darkMode"); upstream reads it as screenInverted.
         SettingInfo::Toggle(StrId::STR_DARK_MODE, &CrossPointSettings::darkMode, "darkMode", StrId::STR_CAT_DISPLAY),
+        SettingInfo::Toggle(StrId::STR_NIGHT_SCHEDULE, &CrossPointSettings::nightSchedule, "nightSchedule",
+                            StrId::STR_CAT_DISPLAY),
+        SettingInfo::Value(StrId::STR_NIGHT_START, &CrossPointSettings::nightStart, {0, 23, 1}, "nightStart",
+                           StrId::STR_CAT_DISPLAY),
+        SettingInfo::Value(StrId::STR_NIGHT_END, &CrossPointSettings::nightEnd, {0, 23, 1}, "nightEnd",
+                           StrId::STR_CAT_DISPLAY),
         SettingInfo::Toggle(StrId::STR_SUNLIGHT_FADING_FIX, &CrossPointSettings::fadingFix, "fadingFix",
                             StrId::STR_CAT_DISPLAY),
 #if FREEINK_CAP_FRONTLIGHT
@@ -323,12 +329,14 @@ std::vector<SettingInfo> getSettingsList(const SdCardFontRegistry* registry) {
         SettingInfo::Toggle(StrId::STR_BACK_SHORT_TO_FILE_BROWSER, &CrossPointSettings::backShortToFileBrowser,
                             "backShortToFileBrowser", StrId::STR_CAT_CONTROLS),
         SettingInfo::Enum(StrId::STR_TILT_PAGE_TURN, &CrossPointSettings::tiltPageTurn,
-                          {StrId::STR_STATE_OFF, StrId::STR_NORMAL, StrId::STR_INVERTED}, "tiltPageTurn",
-                          StrId::STR_CAT_CONTROLS),
+                          {StrId::STR_STATE_OFF, StrId::STR_NORMAL, StrId::STR_INVERTED, StrId::STR_TILT_NEXT_ONLY},
+                          "tiltPageTurn", StrId::STR_CAT_CONTROLS),
 
         // --- System ---
         SettingInfo::Toggle(StrId::STR_LIBRARY_USE_METADATA, &CrossPointSettings::libraryUseMetadata,
                             "libraryUseMetadata", StrId::STR_CAT_SYSTEM),
+        SettingInfo::Toggle(StrId::STR_INDEX_CHARGING, &CrossPointSettings::indexCharging, "indexCharging",
+                            StrId::STR_CAT_SYSTEM),
         SettingInfo::Value(
             StrId::STR_TIME_TO_SLEEP, &CrossPointSettings::sleepTimeoutMinutes,
             {CrossPointSettings::MIN_SLEEP_TIMEOUT_MINUTES, CrossPointSettings::MAX_SLEEP_TIMEOUT_MINUTES, 1},
@@ -504,8 +512,9 @@ std::vector<SettingInfo> getSettingsList(const SdCardFontRegistry* registry) {
                           {StrId::STR_PROGRESS_BAR_THIN, StrId::STR_PROGRESS_BAR_MEDIUM, StrId::STR_PROGRESS_BAR_THICK},
                           "statusBarProgressBarThickness", StrId::STR_CUSTOMISE_STATUS_BAR),
         SettingInfo::Enum(StrId::STR_TITLE, &CrossPointSettings::statusBarTitle,
-                          {StrId::STR_BOOK, StrId::STR_CHAPTER, StrId::STR_HIDE}, "statusBarTitle",
-                          StrId::STR_CUSTOMISE_STATUS_BAR),
+                          {StrId::STR_BOOK, StrId::STR_CHAPTER, StrId::STR_HIDE, StrId::STR_BOOK_SPEED,
+                           StrId::STR_SESSION_SPEED, StrId::STR_CHAPTER_ETA, StrId::STR_BOOK_ETA},
+                          "statusBarTitle", StrId::STR_CUSTOMISE_STATUS_BAR),
         SettingInfo::Toggle(StrId::STR_BATTERY, &CrossPointSettings::statusBarBattery, "statusBarBattery",
                             StrId::STR_CUSTOMISE_STATUS_BAR),
         SettingInfo::Enum(StrId::STR_XTC_STATUS_BAR, &CrossPointSettings::xtcStatusBarMode,
@@ -538,7 +547,6 @@ std::vector<SettingInfo> getSettingsList(const SdCardFontRegistry* registry) {
     return settings;
   }();
 
-  std::vector<SettingInfo> v = baseList;
   if (!BoardConfig::hasTouch()) {
     // The toolbar reader menu is touch-first chrome: button boards keep the
     // classic list menu, so the style choice is hidden along with the touch

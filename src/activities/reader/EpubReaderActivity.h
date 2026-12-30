@@ -23,6 +23,14 @@ class Page;
 
 class EpubReaderActivity final : public Activity {
   ReaderPluginSession pluginSession;
+  uint64_t paceStartMs = 0;
+  uint32_t paceWords = 0;
+  int paceSpine = -1;
+  int pacePage = -1;
+  std::optional<uint32_t> paceOffset;
+  bool paceContinued = false;
+  bool paceHyphen = false;
+  bool continuesPaceWord = false;
   int getProgressBasisPoints() const;
   std::shared_ptr<Epub> epub;
   std::unique_ptr<Section> section = nullptr;
@@ -80,6 +88,7 @@ class EpubReaderActivity final : public Activity {
   // Normalized 0.0-1.0 progress within the target spine item, computed from book percentage.
   float pendingSpineProgress = 0.0f;
   std::string stableBookId;
+  bool progressReadFailed = false;
   BookmarkStore bookmarkStore;
   bool pendingScreenshot = false;
   uint8_t pageLoadRetryCount = 0;
@@ -321,6 +330,7 @@ class EpubReaderActivity final : public Activity {
   void prepareForSleep() override;
   void loop() override;
   void render(RenderLock&& lock) override;
+  bool preventAutoSleep() override { return automaticPageTurnActive; }
   bool skipLoopDelay() override {
     return section && section->isBuilding() && !buildHeapPaused &&
            (section->isPartial() || static_cast<int>(section->pageCount) < section->currentPage + BUILD_WINDOW_AHEAD);

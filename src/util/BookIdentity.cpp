@@ -15,6 +15,7 @@ namespace {
 struct CachedBookIdentity {
   std::string path;
   size_t fileSize = 0;
+  uint32_t modified = 0;
   std::string bookId;
 };
 
@@ -42,13 +43,14 @@ bool isLowerHex32(const std::string& value) {
 
 std::string makeSafeDirectoryId(const std::string& bookId) { return isLowerHex32(bookId) ? bookId : md5Hex(bookId); }
 
-size_t getFileSize(const std::string& path) {
+size_t getFileSize(const std::string& path, uint32_t& modified) {
   HalFile file;
   if (!Storage.openFileForRead("BID", path, file)) {
     return 0;
   }
 
   const size_t fileSize = file.fileSize();
+  modified = file.modificationTime();
   file.close();
   return fileSize;
 }
@@ -91,10 +93,11 @@ std::string calculateContentBookId(const std::string& path) {
     return "";
   }
 
-  const size_t fileSize = getFileSize(normalizedPath);
+  uint32_t modified = 0;
+  const size_t fileSize = getFileSize(normalizedPath, modified);
   auto& cache = getIdentityCache();
   for (auto it = cache.begin(); it != cache.end(); ++it) {
-    if (it->path == normalizedPath && it->fileSize == fileSize) {
+    if (it->path == normalizedPath && it->fileSize == fileSize && it->modified == modified) {
       if (it != cache.begin()) {
         CachedBookIdentity entry = *it;
         cache.erase(it);
@@ -109,7 +112,7 @@ std::string calculateContentBookId(const std::string& path) {
     return "";
   }
 
-  cache.insert(cache.begin(), CachedBookIdentity{normalizedPath, fileSize, bookId});
+  cache.insert(cache.begin(), CachedBookIdentity{normalizedPath, fileSize, modified, bookId});
   if (cache.size() > 32) {
     cache.pop_back();
   }

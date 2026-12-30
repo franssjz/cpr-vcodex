@@ -65,7 +65,10 @@ struct BuildStats {
 // book over its filename. It reads an existing cache when available; otherwise
 // it stops the normal EPUB parser at the end of <metadata>, before the manifest,
 // without building the reader's spine, TOC, CSS, or section caches.
-bool buildLibraryIndex(const char* rootPath, BuildStats& stats, bool readMetadata = false);
+// An optional cancellation probe lets charging work stop before replacing the live index.
+using CancelBuild = bool (*)();
+bool buildLibraryIndex(const char* rootPath, BuildStats& stats, bool readMetadata = false,
+                       CancelBuild cancel = nullptr);
 
 // Live index path, shared by the builder and activity.
 const char* libraryIndexPath();

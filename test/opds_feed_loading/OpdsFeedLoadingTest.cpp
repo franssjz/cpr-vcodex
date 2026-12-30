@@ -89,7 +89,7 @@ TEST_F(OpdsFeedLoading, ReleasesOldCatalogBeforeRenderingAndAllocatingNetworkRes
 
   activity.startBrowse();
 
-  expectFailure(STR_FETCH_FEED_FAILED);
+  expectFailure(STR_FEED_UNREACHABLE);
   EXPECT_EQ(activity.entries.capacity(), 0u);
   EXPECT_EQ(activity.rowItems.capacity(), 0u);
   EXPECT_TRUE(activity.searchTemplate.empty());
@@ -173,7 +173,7 @@ TEST_F(OpdsFeedLoading, TransportFailureBelowWolfSslLimitsCleansUpAndCanRetryAtT
 
   activity.startBrowse();
 
-  expectFailure(STR_FETCH_FEED_FAILED);
+  expectFailure(STR_FEED_UNREACHABLE);
   EXPECT_EQ(feedTest.downloadCalls, 1);
   EXPECT_EQ(feedTest.parserCreations, 0);
   EXPECT_LT(eventIndex("file-remove"), eventIndex("http-start"));
@@ -199,12 +199,49 @@ TEST_F(OpdsFeedLoading, MissingServerUrlDoesNotStartTransfer) {
   EXPECT_EQ(feedTest.parserCreations, 0);
 }
 
+TEST_F(OpdsFeedLoading, DistinguishesTransferFailuresAndNeverParsesPartialResponses) {
+  feedTest.downloadResult = HttpDownloader::HTTP_ERROR;
+  for (const auto& [status, error] : std::vector<std::pair<int, StrId>>{{401, STR_FEED_UNAUTHORIZED},
+                                                                        {403, STR_FETCH_FEED_FAILED},
+                                                                        {200, STR_FEED_INCOMPLETE},
+                                                                        {530, STR_FEED_SERVER_ERROR},
+                                                                        {0, STR_FEED_UNREACHABLE}}) {
+    feedTest.status = status;
+    activity.startBrowse();
+    expectFailure(error);
+  }
+  feedTest.status = 401;
+  feedTest.redirected = true;
+  activity.startBrowse();
+  expectFailure(STR_FEED_REDIRECTED);
+  feedTest.oom = true;
+  activity.startBrowse();
+  expectFailure(STR_MEMORY_ERROR);
+  EXPECT_EQ(feedTest.parserCreations, 0);
+}
+
+TEST_F(OpdsFeedLoading, TruncationIndicatorResetsOnNextFeed) {
+  feedTest.response = makeFeed(300);
+  activity.startBrowse();
+  EXPECT_TRUE(activity.partialFeed);
+  feedTest.response = makeFeed();
+  activity.startBrowse();
+  EXPECT_FALSE(activity.partialFeed);
+}
+
+TEST(OpdsOrigin, CredentialsStayOnConfiguredServer) {
+  EXPECT_TRUE(UrlUtils::sameOrigin("https://server:443/a", "https://server/b"));
+  EXPECT_TRUE(UrlUtils::sameOrigin("server:8080/a", "http://server:8080/b"));
+  for (auto target : {"http://server/a", "https://server:444/a", "https://server.evil/", "https://server@other/"})
+    EXPECT_FALSE(UrlUtils::sameOrigin("https://server", target));
+}
+
 class OpdsFeedLoadingDownloadFailure : public OpdsFeedLoading, public ::testing::WithParamInterface<int> {};
 TEST_P(OpdsFeedLoadingDownloadFailure, RemovesPartialAndStaleFilesWithoutParsingThem) {
   feedTest.files[feedTempPath] = "stale contents";
   feedTest.downloadResult = GetParam();
   activity.startBrowse();
-  expectFailure(STR_FETCH_FEED_FAILED);
+  expectFailure(GetParam() == HttpDownloader::FILE_ERROR ? STR_FEED_SD_ERROR : STR_FEED_UNREACHABLE);
   EXPECT_EQ(feedTest.parserCreations, 0);
   EXPECT_LT(eventIndex("file-remove"), eventIndex("http-start"));
   feedTest.downloadResult = HttpDownloader::OK;
@@ -221,7 +258,7 @@ TEST_F(OpdsFeedLoading, DirectoryFailureDoesNotStartTransfer) {
   feedTest.directoryOk = false;
   feedTest.files[feedTempPath] = "stale";
   activity.startBrowse();
-  expectFailure(STR_FETCH_FEED_FAILED);
+  expectFailure(STR_FEED_SD_ERROR);
   EXPECT_EQ(feedTest.downloadCalls, 0);
   EXPECT_EQ(feedTest.parserCreations, 0);
 }
@@ -231,7 +268,7 @@ TEST_F(OpdsFeedLoading, CannotRemoveStaleFileFailsClosed) {
   feedTest.files[feedTempPath] = makeFeed();
   activity.startBrowse();
   EXPECT_EQ(activity.state, OpdsBookBrowserActivity::State::ERROR);
-  EXPECT_EQ(activity.errorMessage, tr(STR_FETCH_FEED_FAILED));
+  EXPECT_EQ(activity.errorMessage, tr(STR_FEED_SD_ERROR));
   EXPECT_EQ(feedTest.downloadCalls, 0);
   EXPECT_EQ(feedTest.parserCreations, 0);
   EXPECT_EQ(feedTest.files.at(feedTempPath), makeFeed());
@@ -240,7 +277,7 @@ TEST_F(OpdsFeedLoading, CannotRemoveStaleFileFailsClosed) {
 TEST_F(OpdsFeedLoading, OpenFailureRemovesDownloadedFileWithoutCreatingParser) {
   feedTest.openOk = false;
   activity.startBrowse();
-  expectFailure(STR_FETCH_FEED_FAILED);
+  expectFailure(STR_FEED_SD_ERROR);
   EXPECT_EQ(feedTest.parserCreations, 0);
 }
 
@@ -250,7 +287,7 @@ TEST_P(OpdsFeedLoadingReadFailure, RejectsReadFailureOrInvalidCountAndReleasesAl
   feedTest.readFailureAt = 2;
   feedTest.readFailureResult = GetParam();
   activity.startBrowse();
-  expectFailure(STR_FETCH_FEED_FAILED);
+  expectFailure(STR_FEED_SD_ERROR);
   EXPECT_EQ(feedTest.readCalls, 2);
 }
 INSTANTIATE_TEST_SUITE_P(ReadErrors, OpdsFeedLoadingReadFailure, ::testing::Values(-1, 0, 1025));
@@ -269,7 +306,7 @@ TEST_F(OpdsFeedLoading, HandlesShortReadsUntilAllFileBytesHaveBeenConsumed) {
 TEST_F(OpdsFeedLoading, EarlyEofIsAFileErrorEvenIfAvailableXmlIsComplete) {
   feedTest.reportedSize = static_cast<int64_t>(feedTest.response.size() + 100);
   activity.startBrowse();
-  expectFailure(STR_FETCH_FEED_FAILED);
+  expectFailure(STR_FEED_SD_ERROR);
 }
 
 TEST_F(OpdsFeedLoading, FlushDetectsXmlTruncatedExactlyAtFileEof) {
@@ -391,8 +428,9 @@ TEST_P(OpdsFeedLoadingUrl, PreservesExistingUrlResolution) {
   activity.startBrowse();
   EXPECT_EQ(activity.state, OpdsBookBrowserActivity::State::BROWSING);
   EXPECT_EQ(feedTest.requestedUrl, GetParam().expected);
-  EXPECT_EQ(feedTest.username, "reader");
-  EXPECT_EQ(feedTest.password, "secret");
+  const bool external = GetParam().name == std::string("Absolute");
+  EXPECT_EQ(feedTest.username, external ? "" : "reader");
+  EXPECT_EQ(feedTest.password, external ? "" : "secret");
   expectClean();
 }
 INSTANTIATE_TEST_SUITE_P(

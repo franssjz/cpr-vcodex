@@ -3,6 +3,7 @@
 #include <HalStorage.h>
 #include <JsonSettingsIO.h>
 #include <Logging.h>
+#include <OwnedFileSwap.h>
 #include <Serialization.h>
 
 #include <algorithm>
@@ -104,6 +105,7 @@ bool CrossPointState::saveToFile() {
 }
 
 bool CrossPointState::loadFromFile() {
+  if (!OwnedFileSwap::recover(STATE_FILE_JSON)) return false;
   const std::string tempPath = std::string(STATE_FILE_JSON) + ".tmp";
   if (!Storage.exists(STATE_FILE_JSON) && Storage.exists(tempPath.c_str())) {
     if (Storage.rename(tempPath.c_str(), STATE_FILE_JSON)) {

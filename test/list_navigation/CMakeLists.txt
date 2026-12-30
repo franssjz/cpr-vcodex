@@ -20,3 +20,6 @@ target_include_directories(ListNavigationTest PRIVATE ${CMAKE_CURRENT_BINARY_DIR
   ${REPO_ROOT}/freeink-sdk/libs/ui/FreeInkUI/include)
 target_link_libraries(ListNavigationTest PRIVATE crosspoint_test_common GTest::gtest_main)
 gtest_discover_tests(ListNavigationTest)
+if(MSVC)
+  target_compile_options(ListNavigationTest PRIVATE /FIFreeInkAttributes.h)
+endif()

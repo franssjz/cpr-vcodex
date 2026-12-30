@@ -46,10 +46,7 @@ constexpr int SUMMARY_BANNER_HEIGHT = 46;
 constexpr int SUMMARY_BANNER_GAP = 8;
 constexpr int DETAIL_SCROLL_STEP = 128;
 constexpr size_t MAX_RESOLVED_COVERS = 16;
-constexpr uint64_t MIN_ESTIMATE_READING_MS = 10ULL * 60ULL * 1000ULL;
-constexpr uint8_t MIN_ESTIMATE_PROGRESS_PERCENT = 5;
 constexpr uint64_t MIN_ESTIMATE_AVG_SESSION_MS = 5ULL * 60ULL * 1000ULL;
-constexpr uint64_t ESTIMATE_ROUNDING_MS = 5ULL * 60ULL * 1000ULL;
 
 struct ResolvedCoverCacheEntry {
   std::string bookPath;
@@ -252,13 +249,6 @@ std::string formatDateRange(const uint32_t startTimestamp, const uint32_t endTim
 
 uint32_t getCompletionDateForDisplay(const ReadingBookStats& book) { return book.completedAt; }
 
-uint64_t roundUpEstimateMs(const uint64_t valueMs) {
-  if (valueMs == 0) {
-    return 0;
-  }
-  return ((valueMs + ESTIMATE_ROUNDING_MS - 1) / ESTIMATE_ROUNDING_MS) * ESTIMATE_ROUNDING_MS;
-}
-
 std::string buildSessionEstimateText(const uint64_t remainingMs, const ReadingBookStats& book) {
   if (book.sessions == 0) {
     return "";
@@ -283,17 +273,8 @@ std::string buildEstimatedTimeLeftText(const ReadingBookStats& book) {
     return tr(STR_DONE);
   }
 
-  if (book.totalReadingMs < MIN_ESTIMATE_READING_MS || book.lastProgressPercent < MIN_ESTIMATE_PROGRESS_PERCENT) {
-    return tr(STR_ESTIMATE_AFTER_MORE_READING);
-  }
-
-  const uint64_t estimatedTotalMs =
-      (book.totalReadingMs * 100ULL + book.lastProgressPercent - 1) / book.lastProgressPercent;
-  if (estimatedTotalMs <= book.totalReadingMs) {
-    return tr(STR_ESTIMATE_AFTER_MORE_READING);
-  }
-
-  const uint64_t remainingMs = roundUpEstimateMs(estimatedTotalMs - book.totalReadingMs);
+  const uint64_t remainingMs = estimatedBookRemainingMs(book.totalReadingMs, book.lastProgressPercent);
+  if (!remainingMs) return tr(STR_ESTIMATE_AFTER_MORE_READING);
   std::string estimateText = "~" + ReadingStatsAnalytics::formatDurationHm(remainingMs);
   const std::string sessionText = buildSessionEstimateText(remainingMs, book);
   if (!sessionText.empty()) {
@@ -700,7 +681,9 @@ void ReadingStatsDetailActivity::render(RenderLock&&) {
   }
 
   const int estimateCardTop = cardsTop + (METRIC_CARD_HEIGHT + METRIC_CARD_GAP) * 4;
-  const int contentBottom = estimateCardTop + METRIC_CARD_HEIGHT + metrics.verticalSpacing;
+  const int paceCardTop = estimateCardTop + METRIC_CARD_HEIGHT + METRIC_CARD_GAP;
+  const int contentBottom =
+      (book->pace.samples ? paceCardTop : estimateCardTop) + METRIC_CARD_HEIGHT + metrics.verticalSpacing;
   maxScrollOffset = std::max(0, contentBottom - viewportBottom);
   scrollOffset = std::clamp(scrollOffset, 0, maxScrollOffset);
   const int scrollDy = -scrollOffset;
@@ -773,6 +756,15 @@ void ReadingStatsDetailActivity::render(RenderLock&&) {
                    Rect{metrics.contentSidePadding, drawCardsTop + (METRIC_CARD_HEIGHT + METRIC_CARD_GAP) * 4,
                         pageWidth - metrics.contentSidePadding * 2, METRIC_CARD_HEIGHT},
                    tr(STR_ESTIMATED_TIME_LEFT), buildEstimatedTimeLeftText(*book));
+    if (book->pace.samples) {
+      const auto speed = book->pace.wordsPerMinute();
+      drawMetricCard(renderer, Rect{metrics.contentSidePadding, paceCardTop + scrollDy, cardWidth, METRIC_CARD_HEIGHT},
+                     tr(STR_BOOK_SPEED), speed ? std::to_string(speed) + " " + tr(STR_WPM) : "--");
+      drawMetricCard(renderer,
+                     Rect{metrics.contentSidePadding + cardWidth + METRIC_CARD_GAP, paceCardTop + scrollDy, cardWidth,
+                          METRIC_CARD_HEIGHT},
+                     tr(STR_PACE_PAGES), std::to_string(book->pace.samples));
+    }
 
     renderer.fillRect(0, 0, pageWidth, contentTop, false);
     if (viewportBottom < pageHeight) {

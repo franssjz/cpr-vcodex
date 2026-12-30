@@ -7,6 +7,8 @@ class HalDisplay {
  public:
   using Controller = BoardConfig::DisplayController;
   Controller getController() const;
+  const char* getControllerName() const { return einkDisplay.getControllerName(); }
+  const char* getPanelName() const { return einkDisplay.getPanelName(); }
 
   using GrayscaleMode = freeink::GrayscaleMode;
   using GrayscaleCapabilities = freeink::GrayscaleCapabilities;
@@ -74,6 +76,9 @@ class HalDisplay {
 
   // Power management
   void deepSleep();
+  void serviceIdlePanel() {
+    if (einkDisplay.needsControllerIdle()) einkDisplay.controllerIdle();
+  }
 
   // Access to frame buffer
   uint8_t* getFrameBuffer() const;
