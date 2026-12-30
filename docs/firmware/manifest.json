@@ -1,17 +1,17 @@
 {
   "name": "CPR-vCodex",
-  "version": "1.6.5.7-cpr-vcodex",
+  "version": "2.1.0-cpr-vcodex",
   "firmwareUrl": "firmware/firmware.bin",
   "downloadUrl": "https://franssjz.github.io/cpr-vcodex/firmware/firmware.bin",
-  "size": 6292736,
-  "sha256": "fd5e3626ba41abe2c5d855c37f0d73577915e541d94f442593a36f7f05f91d61",
+  "size": 5733008,
+  "sha256": "48668a2856828575639f48e29e8cb2cd05daa67f95d7fdefc03790f7655182ba",
   "source": {
     "type": "github-release",
     "repo": "franssjz/cpr-vcodex",
-    "tag": "1.6.5.7-cpr-vcodex",
-    "asset": "1.6.5.7-cpr-vcodex.bin",
-    "publishedAt": "2026-10-23T13:00:51Z",
-    "assetUpdatedAt": "2026-10-23T13:00:51Z"
+    "tag": "2.1.0-cpr-vcodex",
+    "asset": "2.1.0-cpr-vcodex.bin",
+    "publishedAt": "2026-12-30T15:52:03Z",
+    "assetUpdatedAt": "2026-12-30T15:52:02Z"
   },
   "devices": {
     "x4": {
@@ -19,24 +19,24 @@
       "chipFamily": "ESP32-C3",
       "environment": "gh_release",
       "path": "firmware/firmware.bin",
-      "asset": "1.6.5.7-cpr-vcodex.bin",
-      "downloadUrl": "https://github.com/franssjz/cpr-vcodex/releases/download/1.6.5.7-cpr-vcodex/1.6.5.7-cpr-vcodex.bin",
-      "size": 6292736,
-      "sha256": "fd5e3626ba41abe2c5d855c37f0d73577915e541d94f442593a36f7f05f91d61",
+      "asset": "2.1.0-cpr-vcodex.bin",
+      "downloadUrl": "https://github.com/franssjz/cpr-vcodex/releases/download/2.1.0-cpr-vcodex/2.1.0-cpr-vcodex.bin",
+      "size": 5733008,
+      "sha256": "48668a2856828575639f48e29e8cb2cd05daa67f95d7fdefc03790f7655182ba",
       "appSlotSize": 6553600,
-      "assetUpdatedAt": "2026-10-23T13:00:51Z"
+      "assetUpdatedAt": "2026-12-30T15:52:02Z"
     },
     "x3": {
       "board": "x4",
       "chipFamily": "ESP32-C3",
       "environment": "gh_release",
       "path": "firmware/firmware.bin",
-      "asset": "1.6.5.7-cpr-vcodex.bin",
-      "downloadUrl": "https://github.com/franssjz/cpr-vcodex/releases/download/1.6.5.7-cpr-vcodex/1.6.5.7-cpr-vcodex.bin",
-      "size": 6292736,
-      "sha256": "fd5e3626ba41abe2c5d855c37f0d73577915e541d94f442593a36f7f05f91d61",
+      "asset": "2.1.0-cpr-vcodex.bin",
+      "downloadUrl": "https://github.com/franssjz/cpr-vcodex/releases/download/2.1.0-cpr-vcodex/2.1.0-cpr-vcodex.bin",
+      "size": 5733008,
+      "sha256": "48668a2856828575639f48e29e8cb2cd05daa67f95d7fdefc03790f7655182ba",
       "appSlotSize": 7798784,
-      "assetUpdatedAt": "2026-10-23T13:00:51Z"
+      "assetUpdatedAt": "2026-12-30T15:52:02Z"
     }
   },
   "new_install_prompt_erase": false,

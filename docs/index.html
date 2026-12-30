@@ -80,6 +80,14 @@
       font-weight: 750;
     }
 
+    .download {
+      display: inline-block;
+      margin: 14px 0 0 10px;
+      color: var(--text);
+      font-weight: 650;
+      text-underline-offset: 3px;
+    }
+
     .action-grid {
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -173,8 +181,9 @@
   <main>
     <section class="home-hero">
       <h1 data-site-i18n="homeTitle">CPR-vCodex</h1>
-      <p data-site-i18n="homeSubtitle">Firmware and browser tools for CPR-vCodex on the Xteink X4 and X3. X4 Pro distribution is withdrawn.</p>
-      <div class="version" data-site-i18n="latestFirmware">Latest firmware: 1.6.5.7-cpr-vcodex</div>
+      <p data-site-i18n="homeSubtitle">Firmware and browser tools for CPR-vCodex on the Xteink X4 and X3.</p>
+      <div class="version" data-site-i18n="latestFirmware">Latest firmware: 2.1.0-cpr-vcodex</div>
+      <a class="download" href="https://github.com/franssjz/cpr-vcodex/releases/download/2.1.0-cpr-vcodex/2.1.0-cpr-vcodex.bin"><span data-site-i18n="downloadBin">Download .bin</span> (X4 / X3)</a>
     </section>
 
     <section class="action-grid" aria-label="CPR-vCodex actions">
