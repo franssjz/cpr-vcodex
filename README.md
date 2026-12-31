@@ -53,18 +53,22 @@ The philosophy of this fork is simple: keep the firmware fast, stable, and focus
 |---|---|
 | Project | `CPR-vCodex` |
 | Device | `Xteink X4` original (ESP32-C3, previously tested on hardware) and `Xteink X3` UC8253/UC8279d runtime support, with physical validation of this integration pending. **Not for X4 Classic/X4C (ESP32-S3). The separate X4 Pro build is experimental and may permanently brick the device.** |
-| Current release (CPR-vCodex) build | [`2.1.1-cpr-vcodex`](https://github.com/franssjz/cpr-vcodex/releases/tag/2.1.1-cpr-vcodex) |
-| Install | [Auto Flash](https://franssjz.github.io/cpr-vcodex/flash.html) · [Download X4/X3 .bin](https://github.com/franssjz/cpr-vcodex/releases/download/2.1.1-cpr-vcodex/2.1.1-cpr-vcodex.bin) |
+| Current release (CPR-vCodex) build | [`2.1.2-cpr-vcodex`](https://github.com/franssjz/cpr-vcodex/releases/tag/2.1.2-cpr-vcodex) |
+| Install | [Auto Flash](https://franssjz.github.io/cpr-vcodex/flash.html) · [Download X4/X3 .bin](https://github.com/franssjz/cpr-vcodex/releases/download/2.1.2-cpr-vcodex/2.1.2-cpr-vcodex.bin) |
 | Release hardware stack | `freeink-sdk` [`bcc129bd`](https://github.com/Free-Ink/freeink-sdk/commit/bcc129bd35562567bb5c3f837ad6dd6f6f4daf92), with runtime X3/X4 panel detection. |
 | Latest SD font package | [`sd-fonts-m1-b4`](https://github.com/franssjz/cpr-vcodex/releases/tag/sd-fonts-m1-b4) |
 | Changelog | [CHANGELOG.md](./CHANGELOG.md) |
-| Release validation | 993 native tests passed. Simulated sensor responses preserved all 65,536 detection results. The 2.1.1 simulator checks covered X3, original X4 and three X4 Pro panel profiles. Physical testing of this release is pending. |
+| Release validation | 999 native tests passed. Simulated sensor responses preserved all 65,536 detection results. The 2.1.2 simulator checks covered X3, original X4 and three X4 Pro panel profiles. Physical testing of this release is pending. |
 | Upstream work | Selected EPUB, font, storage and sync improvements from [CrossPoint Reader](https://github.com/crosspoint-reader/crosspoint-reader) and [CrossInk](https://github.com/uxjulia/CrossInk). |
 | Firmware targets | One ESP32-C3 binary for the original X4 and X3 with runtime panel detection. The experimental X4 Pro BIN is download-only. |
 
-## What's new in 2.1.1
+## What's new in 2.1.2
 
-The original X4 and X3 share the standard ESP32-C3 download above. The separate X4 Pro preview adds boot and recovery checks, reader refresh improvements, USB power detection and fixes for touch, Home and frontlight controls.
+On the **original X4**, turning pages or pressing a button could make the battery percentage jump. The reader now uses the median of five voltage samples and ignores small fluctuations around the charge thresholds. During normal use it checks at most once every 30 seconds. A change in USB power triggers a fresh reading.
+
+In the X4 simulator, the indicator stayed at 30% through 17 page turns with noisy voltage samples. Physical testing is still pending. **X3 and X4 Pro** keep their existing fuel gauges and 1.5-second polling interval.
+
+The ESP32-C3 build now pins and verifies all 16 SDK registry components, including mDNS 1.16.1. Windows and Linux resolved the same component versions and hashes.
 
 > [!CAUTION]
 > **X4 Pro only · High risk of permanent bricking**
@@ -800,7 +804,7 @@ Important artifacts include:
 
 ### Recovering Reading Stats after 1.5.0.1 or 1.5.0.2
 
-Update to `2.1.1-cpr-vcodex` before resetting or deleting any data. In most cases the existing `/.crosspoint/reading_stats.json` will load automatically after the update because the affected releases rejected the file without overwriting it.
+Update to `2.1.2-cpr-vcodex` before resetting or deleting any data. In most cases the existing `/.crosspoint/reading_stats.json` will load automatically after the update because the affected releases rejected the file without overwriting it.
 
 If the displayed totals are still incomplete or incorrect, open `Settings > Apps > Reading Stats > Import Reading Stats` and select the newest suitable dated backup under `/exports/stats_backup_YYYY-MM-DD`. Those weekly backups appear directly in the import list and do not need to be renamed. If the only copy is on a computer, place it on the SD card as exactly `/exports/stats_exported` (without a `.json` extension), then import it. Try older dated backups newest-first if necessary, and preserve a copy of the SD card before cleaning or resetting statistics.
 
@@ -812,8 +816,8 @@ Each packaged dev build now keeps the base firmware line and the local flash ide
 
 Practical values to look at:
 
-- base firmware line: `CPR-vCodex 2.1.1` (CrossPoint develop integration)
-- current release build style: `2.1.1-cpr-vcodex`
+- base firmware line: `CPR-vCodex 2.1.2` (CrossPoint develop integration)
+- current release build style: `2.1.2-cpr-vcodex`
 - packaged artifact style: `artifacts/<version>-cpr-vcodex.bin`
 
 The incremental `.devN` suffix exists specifically to help distinguish newer flashes from older ones on real hardware.
@@ -882,24 +886,25 @@ artifacts/<version>-cpr-vcodex.bin
 
 Versioning rules:
 
-- release builds: `2.1.1-cpr-vcodex.bin`
-- dev builds: `2.1.1.<release>.dev<build>-<sha>-cpr-vcodex.bin`
-- the 2.1.1 X4 Pro preview is a separate manual download with an explicit risk warning
+- release builds: `2.1.2-cpr-vcodex.bin`
+- dev builds: `2.1.2.<release>.dev<build>-<sha>-cpr-vcodex.bin`
+- the 2.1.2 X4 Pro preview is a separate manual download with an explicit risk warning
 
 Release publishing:
 
 - before tagging, run:
 
 ```powershell
-python scripts/pre_release_check.py --tag 2.1.1-cpr-vcodex
+python scripts/pre_release_check.py --tag 2.1.2-cpr-vcodex
 ```
 
-- push a stable tag named like `2.1.1-cpr-vcodex`
+- push a stable tag named like `2.1.2-cpr-vcodex`
 - `pre_release_check.py` dry-runs `gh_release`, checks it against the 6,553,600
   byte X4 OTA slot, validates the artifact pair, and rejects any X4 Pro entry
   or stale X4 Pro browser binary
 - the release workflow builds `gh_release` and attaches only `<tag>.bin`, its
   build metadata, and its firmware-budget reports (four assets)
+- the manual X4 Pro preview has a separate HIGH-BRICK-RISK application BIN and SHA-256 file. Auto Flash and OTA exclude it
 - tagged CI release builds derive the firmware release number from the tag, not
   from a local counter file
 - the auto-flash sync workflow mirrors the published C3 release asset into

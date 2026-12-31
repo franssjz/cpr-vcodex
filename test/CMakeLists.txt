@@ -169,3 +169,8 @@ add_executable(XtcDepthTest xtc/XtcDepthTest.cpp ${REPO_ROOT}/lib/Xtc/Xtc/XtcPar
 target_include_directories(XtcDepthTest PRIVATE xtc/stubs zip_file/stubs ${REPO_ROOT}/lib/Xtc)
 target_link_libraries(XtcDepthTest PRIVATE crosspoint_test_common GTest::gtest_main)
 gtest_discover_tests(XtcDepthTest)
+
+add_executable(X4BatteryTest x4_battery/X4BatteryTest.cpp)
+target_include_directories(X4BatteryTest PRIVATE ${REPO_ROOT}/lib/hal)
+target_link_libraries(X4BatteryTest PRIVATE GTest::gtest_main)
+gtest_discover_tests(X4BatteryTest)

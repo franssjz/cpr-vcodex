@@ -96,8 +96,11 @@ jobs:
         uses: actions/cache@v5
         with:
           path: ~/.platformio
-          key: pio-v2-${{ runner.os }}-${{ hashFiles('platformio.ini') }}
+          key: pio-v2-${{ runner.os }}-${{ hashFiles('platformio.ini', 'scripts/esp32c3-components.txt') }}
           restore-keys: pio-v2-${{ runner.os }}-
+
+      - name: Check SDK component pin validation
+        run: python scripts/patch_pioarduino_cache.py --self-test
 
       - name: Install cppcheck runtime dependency
         run: |
@@ -156,7 +159,7 @@ jobs:
         uses: actions/cache@v5
         with:
           path: ~/.platformio
-          key: pio-v3-${{ runner.os }}-${{ matrix.env }}-${{ hashFiles('platformio.ini') }}
+          key: pio-v3-${{ runner.os }}-${{ matrix.env }}-${{ hashFiles('platformio.ini', 'scripts/esp32c3-components.txt') }}
           restore-keys: pio-v3-${{ runner.os }}-${{ matrix.env }}-
 
       - name: Pin pioarduino core inside the platform penv
@@ -228,7 +231,9 @@ jobs:
         run: cmake --build build/test
 
       - name: Run tests
-        run: ctest --test-dir build/test --output-on-failure -j
+        run: |
+          ctest --test-dir build/test --output-on-failure -j
+          python3 test/x4_battery/routing.py
 
   # This job is used as the PR required actions check, allows for changes to other steps in the future without breaking
   # PR requirements.

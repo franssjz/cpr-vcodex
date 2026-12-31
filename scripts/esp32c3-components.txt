@@ -1,0 +1,18 @@
+# ESP32-C3 custom Arduino SDK, pioarduino 55.03.311 / IDF 5.5.5
+# Exact registry versions from the clean Linux 2.1.1 build.
+chmorgan/esp-libhelix-mp3==1.0.3
+espressif/esp-dsp==1.8.2
+espressif/esp-modbus==2.1.5
+espressif/esp_modem==2.1.0
+espressif/libsodium==1.0.22~1
+espressif/mdns==1.16.1
+espressif/network_provisioning==1.0.2
+espressif/qrcode==0.1.0~2
+espressif/rmaker_cmd_resp==1.0.1
+espressif/rmaker_common==1.13.1
+espressif/rmaker_common_events==1.2.0
+espressif/rmaker_console==1.2.0
+espressif/rmaker_system_ctrl==1.0.0
+espressif/rmaker_time_sync==1.0.2
+espressif/rmaker_work_queue==1.1.0
+joltwallet/littlefs==1.23.4

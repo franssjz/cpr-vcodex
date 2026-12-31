@@ -12,6 +12,7 @@
 
 #if CONFIG_IDF_TARGET_ESP32C3
 #include "C3CrashDiagnostics.h"
+#include "X4BatteryFilter.h"
 #endif
 #include "HalGPIO.h"
 
@@ -187,6 +188,16 @@ void HalPowerManager::startDeepSleep(HalGPIO& gpio) const {
 
 uint16_t HalPowerManager::getBatteryPercentage() const {
   static const BatteryMonitor battery;
+#if CONFIG_IDF_TARGET_ESP32C3 && FREEINK_DEVICE_X4
+  if (BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4) {
+    static X4BatteryFilter filter;
+    // Render and sleep tasks can both request a reading.
+    xSemaphoreTake(modeMutex, portMAX_DELAY);
+    const uint16_t percent = filter.read(battery, millis(), gpio.isUsbConnected());
+    xSemaphoreGive(modeMutex);
+    return percent;
+  }
+#endif
   if (BoardConfig::ACTIVE.batteryGauge.gaugeAddr != 0) {
     const unsigned long now = millis();
     if (_batteryLastPollMs != 0 && (now - _batteryLastPollMs) < BATTERY_POLL_MS) {

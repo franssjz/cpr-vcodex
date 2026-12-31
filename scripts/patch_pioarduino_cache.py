@@ -1,5 +1,7 @@
 import hashlib
 import importlib.util
+import os
+import re
 import sys
 from pathlib import Path
 
@@ -8,9 +10,60 @@ def cache_matches(requested, cached_request):
     return bool(requested.strip()) and requested.strip() == cached_request.strip()
 
 
+def read_constraints(path):
+    pins = {}
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.partition("#")[0].strip()
+        if not line:
+            continue
+        if not re.fullmatch(r"[a-z0-9_-]+/[a-z0-9_-]+==\d+\.\d+\.\d+(?:~\d+)?", line):
+            raise ValueError(f"{path}: expected an exact ESP-IDF component version, got {line}")
+        name, version = line.split("==")
+        if name in pins:
+            raise ValueError(f"{path}: duplicate component {name}")
+        pins[name] = version
+    if not pins:
+        raise ValueError(f"{path}: missing ESP-IDF component pins")
+    return pins
+
+
+def verify_components(pins, lock):
+    # The lock exists only during the first (custom SDK) pass.
+    import yaml
+
+    resolved = yaml.safe_load(lock.read_text(encoding="utf-8"))["dependencies"]
+    actual = {name: str(dep["version"]) for name, dep in resolved.items() if dep["source"]["type"] == "service"}
+    if actual != pins:
+        mismatches = sorted(set(pins.items()) ^ set(actual.items()))
+        raise RuntimeError(f"ESP32-C3 SDK versions differ from the project pins: {mismatches}")
+    print(f"ESP32-C3 SDK: verified {len(actual)} resolved components")
+
+
 if "--self-test" in sys.argv:
     assert cache_matches("CONFIG_A=y\nCONFIG_B=n", "CONFIG_A=y\nCONFIG_B=n")
     assert not cache_matches("CONFIG_A=y", "CONFIG_A=y\nCONFIG_B=n")
+    import tempfile
+
+    import yaml
+
+    pins = read_constraints(Path(__file__).with_name("esp32c3-components.txt"))
+    with tempfile.TemporaryDirectory() as tmp:
+        lock = Path(tmp) / "dependencies.lock"
+        deps = {name: {"source": {"type": "service"}, "version": version} for name, version in pins.items()}
+        deps["idf"] = {"source": {"type": "idf"}, "version": "5.5.5"}
+        lock.write_text(yaml.safe_dump({"dependencies": deps}), encoding="utf-8")
+        verify_components(pins, lock)
+        first = next(iter(pins))
+        for bad in (
+            {**pins, first: "0.0.0"},
+            {k: v for k, v in pins.items() if k != first},
+            {**pins, "test/missing": "1.0.0"},
+        ):
+            try:
+                verify_components(bad, lock)
+            except RuntimeError:
+                continue
+            raise AssertionError("SDK lock mismatch was accepted")
     raise SystemExit(0)
 
 
@@ -48,6 +101,25 @@ component_spec.loader.exec_module(components)
 fingerprint_fn = getattr(components, "board_memory_fingerprint", None)
 memory_fingerprint = fingerprint_fn(env, board) if fingerprint_fn else ""
 cache_request = requested.strip() + memory_fingerprint if requested.strip() else ""
+if requested.strip() and mcu == "esp32c3":
+    # The hybrid builder deletes dependencies.lock before starting its child
+    # Arduino build. Apply the same exact IDF registry constraints on every host.
+    pins = Path(env.subst("$PROJECT_DIR")) / "scripts" / "esp32c3-components.txt"
+    versions = read_constraints(pins)
+    constraints = [f"{name}=={version}" for name, version in sorted(versions.items())]
+    cache_request += "\n" + "\n".join(constraints)
+    existing = os.environ.get("IDF_COMPONENT_CONSTRAINTS", "").split(";")
+    merged = ";".join(dict.fromkeys(filter(None, existing + constraints)))
+    os.environ["IDF_COMPONENT_CONSTRAINTS"] = merged
+    env["ENV"]["IDF_COMPONENT_CONSTRAINTS"] = merged
+    print(f"ESP32-C3 SDK: pinned {len(constraints)} registry components")
+
+    def check_sdk_lock(source, target, env):
+        if env.get("ARDUINO_LIB_COMPILE_FLAG") == "Build":
+            verify_components(versions, Path(env.subst("$PROJECT_DIR")) / "dependencies.lock")
+
+    env.AddPreAction("checkprogsize", check_sdk_lock)
+
 framework_libs = Path(platform.get_package_dir("framework-arduinoespressif32-libs"))
 target_sdkconfig = framework_libs / chip_variant / "sdkconfig"
 original_sdkconfig = framework_libs / chip_variant / "sdkconfig.orig"

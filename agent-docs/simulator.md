@@ -273,6 +273,19 @@ both options through the device settings. `--only-settings` runs just that
 settings workflow. Pixel and saved-time assertions check the result; screenshots/logs remain under `--output-parent`. This does not
 validate physical buttons, wake timing or X4 Pro double-clicks.
 
+## X4 battery replay
+
+Use a disposable local copy of the simulator HAL. Run
+`python3 test/simulator/x4_battery.py --instrument /path/to/simulator-hal`
+before building the X4 simulator against that copy. Then run
+`python3 test/simulator/x4_battery.py /path/to/program`. The test replays
+noisy voltage samples through the SDK conversion curve and firmware filter
+while turning pages. It checks the percentage and ADC sample count. Discard
+the instrumented copy afterwards. The normal simulator always reports 100%.
+
+Run `python3 test/x4_battery/routing.py` on Linux to check the X4, both X3
+panel profiles and the X4 Pro with simulated ADC and I²C reads.
+
 ## When the simulator stops compiling
 
 - A missing `Hal*` method or a fork-only ESP-IDF include belongs in the fork's

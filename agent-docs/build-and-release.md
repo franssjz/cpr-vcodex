@@ -28,6 +28,16 @@ plugin networking and protected content (`-DFREEINK_NET_WOLFSSL=1`, SecureNet,
 paths; LTO keeps the combined image inside the C3 slot. Do not switch that
 downloader merely because the wolfSSL build flag is now present on C3.
 
+### ESP32-C3 component versions
+
+The custom Arduino build uses exact ESP-IDF registry constraints from
+`scripts/esp32c3-components.txt`. The build compares these pins with the
+generated `dependencies.lock` before PioArduino removes it. To change a version,
+update the pin and rebuild the C3 environment. Any added transitive registry
+component also needs an explicit pin. The SDK cache includes the constraints.
+The X4 Pro uses the complete prebuilt Arduino libraries from the platform
+version in `platformio.ini` and skips the C3 constraints.
+
 Common commands:
 
 ```bash
