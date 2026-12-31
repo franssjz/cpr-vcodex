@@ -11,9 +11,13 @@
 #include <algorithm>
 #include <cstring>
 #include <memory>
+#include <string>
+#include <utility>
 
 #include "FirmwareBoardTag.h"
 #include "OtaBootSwitch.h"
+#include "ProOta.h"
+#include "util/ProBoot.h"
 
 namespace firmware_flash {
 
@@ -96,7 +100,7 @@ Result feedHashAndChecksum(HalFile& file, size_t length, uint8_t* xorAccum, mbed
     const size_t want = std::min<size_t>(CHUNK, remaining);
     const int got = file.read(buf, want);
     if (got <= 0 || static_cast<size_t>(got) != want) return Result::READ_FAIL;
-    if (sha) mbedtls_sha256_update(sha, buf, want);
+    if (sha && mbedtls_sha256_update(sha, buf, want) != 0) return Result::BAD_SHA;
     if (tagScanner) tagScanner->feed(buf, want);
     if (xorAccum) {
       uint8_t acc = *xorAccum;
@@ -109,13 +113,17 @@ Result feedHashAndChecksum(HalFile& file, size_t length, uint8_t* xorAccum, mbed
 }
 }  // namespace
 
-Result validateImageFile(const char* sdPath, size_t partitionSize) {
+static Result validateFile(const char* sdPath, size_t partitionSize, uint8_t* expectedHash, size_t* expectedSize,
+                           HalFile* retain = nullptr) {
   HalFile file;
   if (!Storage.openFileForRead("FLASH", sdPath, file) || !file) {
     LOG_ERR("FLASH", "validate: open failed: %s", sdPath);
     return Result::OPEN_FAIL;
   }
 
+#if FREEINK_DEVICE_X4PRO
+  if (file.fileSize64() > 0x7e0000) return Result::TOO_LARGE;
+#endif
   const size_t fileSize = file.fileSize();
   if (fileSize < MIN_FIRMWARE_SIZE) {
     LOG_ERR("FLASH", "validate: too small: %u", static_cast<unsigned>(fileSize));
@@ -153,6 +161,11 @@ Result validateImageFile(const char* sdPath, size_t partitionSize) {
   }
   const uint8_t segCount = header[1];
   const bool hashAppended = header[23] != 0;
+#if FREEINK_DEVICE_X4PRO
+  if (deviceChip != 9 || imageChip != 9) return Result::BAD_CHIP;
+  if (header[23] != 1) return Result::BAD_SHA;
+  if (!segCount || segCount > 16) return Result::BAD_SEGMENTS;
+#endif
 
   auto buf = std::unique_ptr<uint8_t[]>(new (std::nothrow) uint8_t[CHUNK]);
   if (!buf) {
@@ -162,14 +175,15 @@ Result validateImageFile(const char* sdPath, size_t partitionSize) {
 
   mbedtls_sha256_context shaCtx;
   mbedtls_sha256_init(&shaCtx);
-  mbedtls_sha256_starts(&shaCtx, /*is224=*/0);
-  mbedtls_sha256_update(&shaCtx, header, HEADER_SIZE);
+  if (mbedtls_sha256_starts(&shaCtx, 0) != 0 || mbedtls_sha256_update(&shaCtx, header, HEADER_SIZE) != 0) {
+    mbedtls_sha256_free(&shaCtx);
+    return Result::BAD_SHA;
+  }
 
   uint8_t xorAccum = CHECKSUM_SEED;
   size_t pos = HEADER_SIZE;
   // Board tag: scanned from the same segment stream the hash pass already
-  // reads, so the check is free of extra I/O. Only a present-and-mismatched
-  // tag rejects; untagged images (forks, other projects) pass.
+  // reads. X4 Pro requires a positive match even on an untagged image.
   board_tag::Scanner tagScanner;
 
   for (uint8_t i = 0; i < segCount; i++) {
@@ -185,12 +199,19 @@ Result validateImageFile(const char* sdPath, size_t partitionSize) {
       file.close();
       return Result::READ_FAIL;
     }
-    mbedtls_sha256_update(&shaCtx, segHdr, SEG_HEADER_SIZE);
+    if (mbedtls_sha256_update(&shaCtx, segHdr, SEG_HEADER_SIZE) != 0) {
+      mbedtls_sha256_free(&shaCtx);
+      return Result::BAD_SHA;
+    }
     pos += SEG_HEADER_SIZE;
 
     uint32_t dataLen;
     std::memcpy(&dataLen, segHdr + 4, sizeof(dataLen));
+#if FREEINK_DEVICE_X4PRO
+    if ((dataLen & 3) || (!i && dataLen < 256) || dataLen > fileSize - pos) {
+#else
     if (pos + dataLen > fileSize) {
+#endif
       LOG_ERR("FLASH", "validate: seg %u data overruns EOF (%u + %u > %u)", i, static_cast<unsigned>(pos),
               static_cast<unsigned>(dataLen), static_cast<unsigned>(fileSize));
       mbedtls_sha256_free(&shaCtx);
@@ -207,7 +228,11 @@ Result validateImageFile(const char* sdPath, size_t partitionSize) {
     pos += dataLen;
   }
 
+#if FREEINK_DEVICE_X4PRO
+  if (!tagScanner.matched()) {
+#else
   if (tagScanner.mismatch()) {
+#endif
     LOG_ERR("FLASH", "validate: wrong board: image=%s device=%.*s", tagScanner.foundName(),
             static_cast<int>(board_tag::boardNameLen()), board_tag::boardName());
     mbedtls_sha256_free(&shaCtx);
@@ -240,7 +265,10 @@ Result validateImageFile(const char* sdPath, size_t partitionSize) {
     file.close();
     return Result::READ_FAIL;
   }
-  mbedtls_sha256_update(&shaCtx, padBuf, padLen);
+  if (mbedtls_sha256_update(&shaCtx, padBuf, padLen) != 0) {
+    mbedtls_sha256_free(&shaCtx);
+    return Result::BAD_SHA;
+  }
 
   const uint8_t storedChecksum = padBuf[padLen - 1];
   if ((xorAccum & 0xFF) != storedChecksum) {
@@ -252,13 +280,52 @@ Result validateImageFile(const char* sdPath, size_t partitionSize) {
 
   if (hashAppended) {
     uint8_t computed[SHA_TRAILER];
-    mbedtls_sha256_finish(&shaCtx, computed);
     uint8_t stored[SHA_TRAILER];
     if (file.read(stored, SHA_TRAILER) != static_cast<int>(SHA_TRAILER)) {
       mbedtls_sha256_free(&shaCtx);
       file.close();
       return Result::READ_FAIL;
     }
+#if FREEINK_DEVICE_X4PRO
+    // Optional sidecar for offline installs. A checksum on removable media
+    // detects accidental mixups, it cannot authenticate the publisher.
+    if (std::strcmp(sdPath, "/.crosspoint/.x4pro-ota.part") != 0) {
+      const auto* original = std::strcmp(sdPath, "/CPR-X4PRO-RECOVERY.used") == 0 ? "/CPR-X4PRO-RECOVERY.bin" : sdPath;
+      const std::string sidecar = std::string(original) + ".sha256";
+      if (Storage.exists(sidecar.c_str())) {
+        HalFile sum;
+        uint8_t text[66], digest[32]{};
+        const bool opened = Storage.openFileForRead("FLASH", sidecar.c_str(), sum) && sum;
+        const auto size = opened ? sum.fileSize64() : 0;
+        if (size < 64 || size > sizeof(text) || sum.read(text, size) != static_cast<int>(size) ||
+            (size == 65 && text[64] != '\n') || (size == 66 && (text[64] != '\r' || text[65] != '\n'))) {
+          mbedtls_sha256_free(&shaCtx);
+          return Result::BAD_SHA;
+        }
+        mbedtls_sha256_context full;
+        mbedtls_sha256_init(&full);
+        mbedtls_sha256_clone(&full, &shaCtx);
+        bool valid =
+            mbedtls_sha256_update(&full, stored, sizeof(stored)) == 0 && mbedtls_sha256_finish(&full, digest) == 0;
+        mbedtls_sha256_free(&full);
+        constexpr char hex[] = "0123456789abcdef";
+        for (size_t i = 0; i < 64; ++i) {
+          const auto c = text[i];
+          const int nibble = (digest[i / 2] >> ((i % 2) ? 0 : 4)) & 15;
+          if ((c >= 'A' && c <= 'F' ? c + 32 : c) != hex[nibble]) valid = false;
+        }
+        if (!valid) {
+          mbedtls_sha256_free(&shaCtx);
+          return Result::BAD_SHA;
+        }
+      }
+    }
+#endif
+    if (mbedtls_sha256_finish(&shaCtx, computed) != 0) {
+      mbedtls_sha256_free(&shaCtx);
+      return Result::BAD_SHA;
+    }
+    if (expectedHash) std::memcpy(expectedHash, computed, SHA_TRAILER);
     if (std::memcmp(computed, stored, SHA_TRAILER) != 0) {
       LOG_ERR("FLASH", "validate: SHA256 mismatch");
       mbedtls_sha256_free(&shaCtx);
@@ -268,11 +335,25 @@ Result validateImageFile(const char* sdPath, size_t partitionSize) {
   }
 
   mbedtls_sha256_free(&shaCtx);
-  file.close();
+#if FREEINK_DEVICE_X4PRO
+  if (retain) {
+    if (!file.seek(0)) return Result::READ_FAIL;
+    *retain = std::move(file);
+  } else
+#endif
+  {
+    file.close();
+  }
+  if (expectedSize) *expectedSize = fileSize;
   return Result::OK;
 }
 
-Result flashFromSdPath(const char* sdPath, ProgressCb onProgress, void* ctx, bool alreadyValidated) {
+Result validateImageFile(const char* sdPath, size_t partitionSize) {
+  return validateFile(sdPath, partitionSize, nullptr, nullptr);
+}
+
+static Result install(const char* sdPath, ProgressCb onProgress, void* ctx, bool alreadyValidated, size_t downloadSize,
+                      const uint8_t* downloadHash) {
   // Resolve destination first so we can size-check during validation. The full image-integrity
   // pass below verifies header, segment table, XOR checksum and SHA256 trailer end-to-end before
   // we touch otadata, so a truncated/corrupted .bin can never become the next boot target.
@@ -282,6 +363,19 @@ Result flashFromSdPath(const char* sdPath, ProgressCb onProgress, void* ctx, boo
     return Result::NO_PARTITION;
   }
 
+#if FREEINK_DEVICE_X4PRO
+  // Recheck even after confirmation. The removable card can change between
+  // opens. Bind the readback from flash to the exact image we checked.
+  (void)alreadyValidated;
+  uint8_t expected[SHA_TRAILER]{};
+  size_t checkedSize = 0;
+  if (!ProOta::canWrite(dest)) return Result::NO_PARTITION;
+  HalFile file;
+  const auto checked = validateFile(sdPath, dest->size, expected, &checkedSize, &file);
+  if (checked != Result::OK) return checked;
+  if (downloadHash && (downloadSize != checkedSize || std::memcmp(downloadHash, expected, SHA_TRAILER) != 0))
+    return Result::BAD_SHA;
+#else
   // When the caller already ran validateImageFile() against this same partition
   // size (e.g. SdFirmwareUpdateActivity validates before the confirmation
   // prompt), skip the redundant integrity scan. We still keep the partition
@@ -299,6 +393,7 @@ Result flashFromSdPath(const char* sdPath, ProgressCb onProgress, void* ctx, boo
     LOG_ERR("FLASH", "open failed: %s", sdPath);
     return Result::OPEN_FAIL;
   }
+#endif
 
   const size_t firmwareSize = file.fileSize();
   LOG_INF("FLASH", "src=%s size=%u dest=%s @0x%x partsize=%u", sdPath, static_cast<unsigned>(firmwareSize), dest->label,
@@ -311,6 +406,40 @@ Result flashFromSdPath(const char* sdPath, ProgressCb onProgress, void* ctx, boo
     return Result::OOM;
   }
 
+#if FREEINK_DEVICE_X4PRO
+  if (file.fileSize64() != checkedSize || firmwareSize != checkedSize) return Result::BAD_SIZE;
+  if (!ProOta::runningImageValid()) return Result::BAD_SHA;
+  if (!ProOta::canWrite(dest)) return Result::NO_PARTITION;
+  esp_ota_handle_t handle{};
+  if (esp_ota_begin(dest, firmwareSize, &handle) != ESP_OK) return Result::ERASE_FAIL;
+  for (size_t pos = 0; pos < firmwareSize;) {
+    const size_t count = std::min(CHUNK, firmwareSize - pos);
+    if (file.read(buffer.get(), count) != static_cast<int>(count)) {
+      esp_ota_abort(handle);
+      return Result::READ_FAIL;
+    }
+    if (esp_ota_write(handle, buffer.get(), count) != ESP_OK) {
+      esp_ota_abort(handle);
+      return Result::WRITE_FAIL;
+    }
+    pos += count;
+    if (onProgress) onProgress(pos, firmwareSize, ctx);
+    delay(1);
+  }
+  file.close();
+  if (esp_ota_end(handle) != ESP_OK) return Result::WRITE_FAIL;
+  uint8_t written[SHA_TRAILER]{};
+  if (esp_partition_get_sha256(dest, written) != ESP_OK || std::memcmp(expected, written, sizeof(written)) != 0)
+    return Result::BAD_SHA;
+  if (!ProOta::canWrite(dest)) return Result::OTADATA_FAIL;
+  const auto selected = esp_ota_set_boot_partition(dest);
+  // Even an ambiguous selector write must prevent a second erase this boot.
+  ProBoot::updateStaged();
+  esp_ota_img_states_t state;
+  if (selected != ESP_OK || esp_ota_get_boot_partition() != dest ||
+      esp_ota_get_state_partition(dest, &state) != ESP_OK || state != ESP_OTA_IMG_NEW)
+    return Result::OTADATA_FAIL;
+#else
   // Interleave erase + write so the progress bar advances 0→100% smoothly
   // rather than stalling for several seconds during a single up-front erase.
   size_t streamPos = 0;
@@ -351,7 +480,23 @@ Result flashFromSdPath(const char* sdPath, ProgressCb onProgress, void* ctx, boo
     LOG_ERR("FLASH", "otadata switch failed");
     return Result::OTADATA_FAIL;
   }
+#endif
   return Result::OK;
 }
 
+Result flashFromSdPath(const char* path, ProgressCb progress, void* ctx, bool alreadyValidated) {
+  return install(path, progress, ctx, alreadyValidated, 0, nullptr);
+}
+
+#if FREEINK_DEVICE_X4PRO
+Result inspectProFile(const char* path, size_t limit, uint8_t digest[32], size_t& size) {
+  if (!digest) return Result::BAD_SHA;
+  return validateFile(path, limit, digest, &size);
+}
+
+Result flashStagedPro(const char* path, size_t size, const uint8_t* digest, ProgressCb progress, void* ctx) {
+  if (!digest) return Result::BAD_SHA;
+  return install(path, progress, ctx, false, size, digest);
+}
+#endif
 }  // namespace firmware_flash

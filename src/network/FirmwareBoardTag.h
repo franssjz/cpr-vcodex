@@ -11,9 +11,8 @@
 //
 // The tag is "CROSSPOINT-BOARD-V1:<board>;" stored once in .rodata — the
 // scanner's needle references the same array, so a CrossPoint image contains
-// exactly one occurrence. Images without a tag (other projects, forks, older
-// releases) are allowed: the guard only rejects a tag naming a DIFFERENT
-// board.
+// exactly one occurrence. X4 Pro requires a matching tag. Other targets
+// keep accepting legacy images without a tag.
 
 namespace board_tag {
 
@@ -34,6 +33,9 @@ class Scanner {
   // True once a tag naming a different board has been seen. Valid mid-stream:
   // callers may abort a download as soon as this turns true.
   bool mismatch() const { return mismatchFound; }
+#if FREEINK_DEVICE_X4PRO
+  bool matched() const { return matchFound && !mismatchFound; }
+#endif
   // Board name from the offending tag, for logging (empty until mismatch()).
   const char* foundName() const { return mismatchFound ? captured : ""; }
 
@@ -44,6 +46,9 @@ class Scanner {
   size_t magicMatched = 0;
   bool capturing = false;
   bool mismatchFound = false;
+#if FREEINK_DEVICE_X4PRO
+  bool matchFound = false;
+#endif
 };
 
 }  // namespace board_tag

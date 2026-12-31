@@ -33,9 +33,13 @@ SECTION_HEADER = '<BifBBBBHHBBBBbBHIIIII'
 def make_epub(path):
     paragraphs = []
     for index in range(32):
-        if index == 12:
+        # With v55 pagination page index 4 starts at paragraph 14.
+        if index == 15:
             paragraphs.append(f'<p>{TARGET}</p>')
-        paragraphs.append(f'<p>문단{index:03d} 오늘은 작은 길을 따라 천천히 걸으며 새로운 이야기를 생각합니다. '
+        # Keep the trailing sentence ambiguous across pages even if the whole
+        # final paragraph fits on the last page after reflow.
+        prefix = f'문단{index:03d} ' if index != 31 else ''
+        paragraphs.append(f'<p>{prefix}오늘은 작은 길을 따라 천천히 걸으며 새로운 이야기를 생각합니다. '
                           '책을 읽는 시간은 마음을 편안하게 합니다.</p>')
     with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED) as book:
         book.writestr('mimetype', 'application/epub+zip', compress_type=zipfile.ZIP_STORED)
@@ -57,7 +61,7 @@ def make_epub(path):
 def read_pages(path, with_rows=False):
     data = path.read_bytes()
     header = struct.unpack_from(SECTION_HEADER, data)
-    assert header[0] == 53, f'Fixture parser expects finalized section cache v53, got {header[0]}'
+    assert header[0] in (53, 54, 55), f'Unexpected section cache format {header[0]}'
     count, lut = header[-6:-4]
     assert 5 <= count <= 30, f'Unexpected fixture page count {count}'
     offsets = struct.unpack_from('<' + 'I' * count, data, lut)

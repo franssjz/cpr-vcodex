@@ -36,7 +36,7 @@ def make_text_book(path):
             book.writestr(name, data)
 
 
-def run_case(program, root, orientation, dual, highlight=False, fragmented=False):
+def run_case(program, root, orientation, dual, highlight=False, fragmented=False, touch=False):
     suffix = '-fragmented' if fragmented else '-highlight' if highlight else ''
     sd = root / f'orientation{orientation}-dual{int(dual)}{suffix}'
     if not dual or highlight:
@@ -73,7 +73,9 @@ def run_case(program, root, orientation, dual, highlight=False, fragmented=False
         SDL_VIDEODRIVER='dummy', SDL_RENDER_DRIVER='software', CROSSPOINT_SIM_SD=str(sd),
         CROSSPOINT_SIM_FREE_HEAP=str(200000 if dual or fragmented else 20000),
         CROSSPOINT_SIM_MAX_ALLOC_HEAP=str(20000 if fragmented else 100000),
-        CROSSPOINT_SIM_INPUT_SCRIPT='6000:RIGHT;8000:LEFT;10300:QUIT',
+        # Touch models rotate physical navigation buttons with the display.
+        CROSSPOINT_SIM_INPUT_SCRIPT=('6000:LEFT;8000:RIGHT;10300:QUIT' if touch and orientation in (2, 3)
+                                     else '6000:RIGHT;8000:LEFT;10300:QUIT'),
         CROSSPOINT_SIM_SCREENSHOTS=';'.join(f'{t}:{p}' for t, p in zip((5500, 7500, 9500), captures)),
     )
     log_path = sd / 'run.log'
@@ -94,13 +96,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('program', type=Path)
     parser.add_argument('--output-parent', type=Path, default=Path(tempfile.gettempdir()))
+    parser.add_argument('--touch', action='store_true', help='Follow rotated controls on touch boards')
     args = parser.parse_args()
     root = Path(tempfile.mkdtemp(prefix='text-planes-', dir=args.output_parent)).resolve()
     print(f'Artifacts: {root}', flush=True)
     baseline = None
     for orientation in range(4):
-        dual = run_case(args.program.resolve(), root, orientation, True)
-        fallback = run_case(args.program.resolve(), root, orientation, False)
+        dual = run_case(args.program.resolve(), root, orientation, True, touch=args.touch)
+        fallback = run_case(args.program.resolve(), root, orientation, False, touch=args.touch)
         assert dual == fallback, f'orientation {orientation}: dual and fallback pixels differ'
         if orientation == 0:
             baseline = dual

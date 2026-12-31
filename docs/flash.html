@@ -3,9 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Flash CPR-vCodex firmware to an Xteink X4 or X3 using a browser-based Web Serial installer. X4 Pro distribution is withdrawn.">
+  <meta name="description" content="Flash CPR-vCodex firmware to an Xteink X4 or X3 using a browser-based Web Serial installer.">
   <title>Auto Flash - CPR-vCodex</title>
-  <link rel="stylesheet" href="assets/site.css">
+  <link rel="stylesheet" href="assets/site.css?v=211">
   <style>
     :root {
       color-scheme: light;
@@ -503,7 +503,7 @@
     <section class="hero">
       <p class="eyebrow" data-site-i18n="flashEyebrow">Browser-based installer</p>
       <h1 data-site-i18n="flashTitle">Flash CPR-vCodex</h1>
-      <p data-site-i18n="flashSubtitle">Install the latest CPR-vCodex firmware on your Xteink X4 or X3 from Chrome or Edge using Web Serial. X4 Pro distribution is withdrawn.</p>
+      <p data-site-i18n="flashSubtitle">Install the latest CPR-vCodex firmware on your Xteink X4 or X3 from Chrome or Edge using Web Serial.</p>
     </section>
 
     <section class="grid">
@@ -540,7 +540,7 @@
       <aside class="card flash-panel">
         <div class="device-box">
           <span class="device-label" id="device-model-title" data-site-i18n="deviceModelTitle">Device model</span>
-          <p data-site-i18n="deviceModelText">Choose X4 or X3 before flashing. They share one ESP32-C3 image with different OTA slot sizes. X4 Pro firmware is not distributed.</p>
+          <p data-site-i18n="deviceModelText">Choose X4 or X3 before flashing. They share one ESP32-C3 image with different OTA slot sizes.</p>
           <div class="device-options" role="radiogroup" aria-labelledby="device-model-title">
             <button class="device-option" type="button" role="radio" aria-checked="true" data-device="x4">
               <strong data-site-i18n="deviceX4">Xteink X4</strong>
@@ -552,10 +552,13 @@
             </button>
             <button class="device-option" type="button" role="radio" aria-checked="false" aria-disabled="true" data-device="x4pro" disabled>
               <strong data-site-i18n="deviceX4Pro">Xteink X4 Pro</strong>
-              <span data-site-i18n="deviceX4ProBlocked">Firmware withdrawn · flashing blocked</span>
+              <span data-site-i18n="deviceX4ProBlocked">Experimental · Flashing disabled</span>
             </button>
           </div>
-          <p class="device-note" data-site-i18n="x4ProDistributionWarning">Do not install CPR-vCodex on X4 Pro. Its binaries and flashing paths are withdrawn while locked-device recovery is investigated.</p>
+          <aside class="pro-warning">
+            <strong data-site-i18n="x4ProDistributionWarning">X4 Pro · High risk of permanent bricking. Tested only in simulation. Do not install on USB-locked devices.</strong>
+            <a href="./x4pro.html" data-site-i18n="proReview">Review X4 Pro risks and experimental download</a>
+          </aside>
           <p class="device-note" data-site-i18n="c3CompatibilityWarning">This image is only for the original X4 and X3 (ESP32-C3), not X4 Classic/X4C (ESP32-S3). Physical X3 testing and end-to-end OTA validation of this release are pending. No brick-free guarantee is made.</p>
           <p class="device-note" id="device-note" hidden></p>
         </div>
@@ -604,7 +607,7 @@
         <p class="status" id="status" data-site-i18n="readyStatus">Ready. Clicking Flash will open the browser serial device chooser.</p>
 
         <div class="actions">
-          <a class="button" id="download-link" href="https://github.com/franssjz/cpr-vcodex/releases/download/2.1.0-cpr-vcodex/2.1.0-cpr-vcodex.bin" data-site-i18n="downloadBin">Download .bin</a>
+          <a class="button" id="download-link" href="https://github.com/franssjz/cpr-vcodex/releases/download/2.1.0-cpr-vcodex/2.1.0-cpr-vcodex.bin"><span data-site-i18n="downloadBin">Download .bin</span> (X4 / X3)</a>
           <a class="button" href="https://xteink.dve.al/" rel="noopener" data-site-i18n="communityFlasher">Community flasher</a>
         </div>
 
@@ -623,7 +626,7 @@ pio run -e gh_release -t upload</code></pre>
     </section>
   </main>
 
-  <script src="assets/site.js"></script>
+  <script src="assets/site.js?v=211"></script>
   <script type="module">
     import { ESPLoader, Transport } from "https://unpkg.com/esptool-js@0.5.7/bundle.js";
 

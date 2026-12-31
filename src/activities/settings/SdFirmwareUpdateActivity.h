@@ -42,6 +42,9 @@ class SdFirmwareUpdateActivity : public Activity {
   bool recoveryMode = false;
 
   std::string firmwarePath;
+#if FREEINK_DEVICE_X4PRO && !defined(SIMULATOR)
+  uint8_t confirmedDigest[32]{};
+#endif
   size_t firmwareSize = 0;
   size_t writtenBytes = 0;
   unsigned int lastRenderedPercent = 101;

@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>X4 Pro | Experimental download | CPR-vCodex 2.1.1</title>
+  <link rel="stylesheet" href="assets/site.css?v=211">
+  <style>
+    * { box-sizing: border-box }
+    body { margin: 0; font: 16px/1.6 system-ui, sans-serif; color: var(--site-text); background: var(--site-header-bg) }
+    main { width: min(660px, calc(100% - 36px)); margin: 8vh auto }
+    h1 { margin: 8px 0 24px; font-size: clamp(26px,5vw,36px); line-height: 1.15 }
+    .pro-warning { font-size: 18px }
+    .pro-warning p { margin: 0; font-size: 16px; color: var(--site-text) }
+    label { cursor: pointer; display: flex; padding: 18px 0; gap: 12px; border-top: 1px solid var(--site-line) }
+    input { flex-shrink: 0; margin-top: 4px; width: 20px; height: 20px; accent-color: var(--pro-danger) }
+    #download { display: block; text-align: center; padding: 12px; border-radius: 6px; background: var(--site-text); color: var(--site-header-bg); font-weight: 700 }
+    #download[aria-disabled=true] { opacity: .48; cursor: not-allowed }
+    code { overflow-wrap: anywhere }
+    small { color: var(--site-muted) }
+  </style>
+</head>
+<body>
+  <header class="site-header">
+    <div class="site-topbar">
+      <a class="site-brand" href="./" data-site-i18n="homeTitle">CPR-vCodex</a>
+      <nav class="site-nav" aria-label="Tools">
+        <a href="./" data-site-i18n="navHome">Home</a>
+        <a href="./flash.html" data-site-i18n="navFlash">Auto Flash</a>
+        <a href="./tools.html" data-site-i18n="navTools">Tools</a>
+        <a href="https://github.com/franssjz/cpr-vcodex" data-site-i18n="navGithub">GitHub</a>
+        <a href="https://ko-fi.com/franssjz" data-site-i18n="navSupport">Support</a>
+      </nav>
+      <div class="site-actions">
+        <button class="site-control icon-only" data-role="theme-toggle" type="button" aria-label="Dark mode" title="Dark mode"><span data-role="theme-icon"></span></button>
+        <select class="site-select" data-role="language-select" aria-label="Language"></select>
+      </div>
+    </div>
+  </header>
+  <main>
+    <small>CPR-vCodex 2.1.1 / ESP32-S3</small>
+    <h1 data-site-i18n="proTitle">X4 Pro only · Experimental firmware</h1>
+    <aside class="pro-warning">
+      <strong data-site-i18n="x4ProDistributionWarning">X4 Pro · High risk of permanent bricking. Tested only in simulation. Do not install on USB-locked devices.</strong>
+      <p data-site-i18n="proRisk">This build is unsafe for normal use. It has never been tested on a physical X4 Pro. You assume responsibility for any damage or data loss. Recovery may be impossible.</p>
+    </aside>
+    <p data-site-i18n="proHardware">This application image is for the X4 Pro (ESP32-S3) only. Never use it on an X3, original X4 or X4 Classic. The maintainer provides no warranty or guarantee of recovery.</p>
+    <label><input id="consent" type="checkbox" autocomplete="off">
+      <span data-site-i18n="proConsent">I understand the risk of permanently disabling my X4 Pro and take responsibility for my decision.</span>
+    </label>
+    <a id="download" aria-disabled="true" data-site-i18n="proDownload">Download experimental X4 Pro BIN</a>
+    <p><small>SHA-256<br><code>26d42cb2f77be0e8dfd10c4dd28a1d93f9e4087b4886cf20213e560a3eb24b1e</code></small></p>
+  </main>
+  <script src="assets/site.js?v=211"></script>
+  <script>
+    const consent = document.getElementById("consent");
+    const link = document.getElementById("download");
+    function refreshDownload() {
+      link.setAttribute("aria-disabled", String(!consent.checked));
+      if (consent.checked) link.href = "https://github.com/franssjz/cpr-vcodex/releases/download/2.1.1-cpr-vcodex/2.1.1-cpr-vcodex-EXPERIMENTAL-HIGH-BRICK-RISK-x4pro.bin";
+      else link.removeAttribute("href");
+    }
+    consent.addEventListener("change", refreshDownload);
+    window.addEventListener("pageshow", () => {
+      consent.checked = false;
+      refreshDownload();
+    });
+  </script>
+</body>
+</html>

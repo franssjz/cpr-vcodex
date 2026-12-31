@@ -487,6 +487,9 @@ void XtcReaderActivity::renderStatusBarOverlay(const StatusBarOverlayPosition po
 }
 
 void XtcReaderActivity::renderPage() {
+#if FREEINK_DEVICE_X4PRO && !defined(SIMULATOR)
+  const ReaderUtils::ReaderRefreshScope readerRefresh;
+#endif
   struct DarkModeScope {
     GfxRenderer& renderer;
     bool restore;

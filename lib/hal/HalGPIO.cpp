@@ -7,6 +7,24 @@
 #include <SPI.h>
 #include <XteinkDetect.h>
 #include <esp_sleep.h>
+#if FREEINK_DEVICE_X4PRO && ARDUINO_USB_MODE
+#include <soc/usb_serial_jtag_reg.h>
+#endif
+
+#if FREEINK_TOUCH_GT911 && !FREEINK_GT911_INT_WAKE
+#include <freertos/FreeRTOS.h>
+namespace {
+// Xtensa does not guarantee lock-free byte atomics. Share a short critical
+// section between the interrupt and the idle loop on either core.
+DRAM_ATTR portMUX_TYPE touchMux = portMUX_INITIALIZER_UNLOCKED;
+DRAM_ATTR bool touchPending = false;
+void IRAM_ATTR onTouchEdge() {
+  portENTER_CRITICAL_ISR(&touchMux);
+  touchPending = true;
+  portEXIT_CRITICAL_ISR(&touchMux);
+}
+}  // namespace
+#endif
 
 // Global HalGPIO instance
 HalGPIO gpio;
@@ -108,6 +126,12 @@ void HalGPIO::begin() {
   _deviceType = DeviceType::X4;
 #endif
   inputMgr.begin();
+#if FREEINK_TOUCH_GT911 && !FREEINK_GT911_INT_WAKE
+  // Leave the pin to the SDK when it uses INT as a wake source.
+  if (BoardConfig::isX4Pro() && inputMgr.hasTouch() && BoardConfig::ACTIVE.touch.irq >= 0) {
+    attachInterrupt(digitalPinToInterrupt(BoardConfig::ACTIVE.touch.irq), onTouchEdge, CHANGE);
+  }
+#endif
 }
 
 void HalGPIO::update() {
@@ -115,9 +139,21 @@ void HalGPIO::update() {
   const uint8_t pageButtons = inputMgr.capacitivePageButtonMask();
   capacitivePagePressed = (pageButtons & ~previousCapacitivePageButtons) != 0;
   previousCapacitivePageButtons = pageButtons;
+#if FREEINK_DEVICE_X4PRO
+  // Only the input loop samples the gauge. UI calls use the cached result.
+  usbStateChanged = false;
+  const auto now = millis();
+  if (usbSampled && now - usbSampleMs < 500) return;
+  usbSampleMs = now;
+  const bool connected = sampleProUsb();
+#else
   const bool connected = isUsbConnected();
+#endif
   usbStateChanged = (connected != lastUsbConnected);
   lastUsbConnected = connected;
+#if FREEINK_DEVICE_X4PRO
+  usbSampled = true;
+#endif
 }
 
 bool HalGPIO::wasUsbStateChanged() const { return usbStateChanged; }
@@ -137,6 +173,13 @@ bool HalGPIO::wasReleased(uint8_t buttonIndex) const { return inputMgr.wasReleas
 bool HalGPIO::wasAnyReleased() const { return inputMgr.wasAnyReleased(); }
 
 bool HalGPIO::rawInputActive() {
+#if FREEINK_TOUCH_GT911 && !FREEINK_GT911_INT_WAKE
+  portENTER_CRITICAL(&touchMux);
+  const bool pending = touchPending;
+  touchPending = false;
+  portEXIT_CRITICAL(&touchMux);
+  if (pending) return true;
+#endif
   if (inputMgr.isPowerButtonPhysicallyPressed()) return true;
   InputManager::ButtonAdcSample group1{}, group2{};
   inputMgr.readButtonAdc(group1, group2);
@@ -221,7 +264,26 @@ bool HalGPIO::verifyPowerButtonWakeup() {
   return heldAtFirstSample && inputMgr.isPowerButtonPhysicallyPressed();
 }
 
+#if FREEINK_DEVICE_X4PRO
+bool HalGPIO::sampleProUsb() const {
+#if ARDUINO_USB_MODE
+  // USB Serial/JTAG SOFs prove a data host even after charging terminates.
+  // Never guess a VBUS GPIO or drive an unconfirmed pin.
+  const uint32_t frame = REG_READ(USB_SERIAL_JTAG_FRAM_NUM_REG);
+  delay(3);
+  if (frame != REG_READ(USB_SERIAL_JTAG_FRAM_NUM_REG)) return true;
+#endif
+  static const BatteryMonitor battery;
+  bool known = false;
+  const bool present = battery.isExternalPowerPresent(&known);
+  return known ? present : battery.isCharging();
+}
+#endif
+
 bool HalGPIO::isUsbConnected() const {
+#if FREEINK_DEVICE_X4PRO
+  return usbSampled ? lastUsbConnected.load() : sampleProUsb();
+#else
   if (!deviceIsX3() && BoardConfig::ACTIVE.usbDetect >= 0) {
     return digitalRead(BoardConfig::ACTIVE.usbDetect) == HIGH;
   }
@@ -233,6 +295,7 @@ bool HalGPIO::isUsbConnected() const {
   // Caveat: charge termination at 100% reads as "not connected".
   static const BatteryMonitor battery;
   return battery.isCharging();
+#endif
 }
 
 bool HalGPIO::coldBootImpliesPowerButton() const {

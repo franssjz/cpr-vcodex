@@ -34,6 +34,9 @@ void ReleaseJsonParser::reset() {
   tagName[0] = '\0';
   firmwareUrl[0] = '\0';
   firmwareSize = 0;
+#if FREEINK_DEVICE_X4PRO
+  firmwareDigest[0] = currentDigest[0] = 0;
+#endif
   tagFound = false;
   firmwareFound = false;
   currentAssetName[0] = '\0';
@@ -70,6 +73,9 @@ void ReleaseJsonParser::commitAsset() {
   if (isPreferredAsset || (isLegacyAsset && !firmwareFound)) {
     memcpy(firmwareUrl, currentAssetUrl, sizeof(firmwareUrl));
     firmwareSize = currentAssetSize;
+#if FREEINK_DEVICE_X4PRO
+    memcpy(firmwareDigest, currentDigest, sizeof(firmwareDigest));
+#endif
     firmwareFound = true;
   }
   currentAssetName[0] = '\0';
@@ -101,6 +107,10 @@ void ReleaseJsonParser::sOnKey(void* ctx, const char* key, size_t len) {
           self->lastKey = LastKey::ASSET_URL;
         else if (len == 4 && memcmp(key, "size", 4) == 0)
           self->lastKey = LastKey::ASSET_SIZE;
+#if FREEINK_DEVICE_X4PRO
+        else if (len == 6 && memcmp(key, "digest", 6) == 0)
+          self->lastKey = LastKey::ASSET_DIGEST;
+#endif
         else
           self->lastKey = LastKey::NONE;
       }
@@ -124,6 +134,13 @@ void ReleaseJsonParser::sOnString(void* ctx, const char* value, size_t len) {
       if (self->position == Position::IN_ASSET_OBJECT && self->assetDepth == 1)
         safeCopy(self->currentAssetName, sizeof(self->currentAssetName), value, len);
       break;
+#if FREEINK_DEVICE_X4PRO
+    case LastKey::ASSET_DIGEST:
+      if (self->position == Position::IN_ASSET_OBJECT && self->assetDepth == 1 && len == 71 &&
+          memcmp(value, "sha256:", 7) == 0)
+        safeCopy(self->currentDigest, sizeof(self->currentDigest), value + 7, 64);
+      break;
+#endif
     case LastKey::ASSET_URL:
       if (self->position == Position::IN_ASSET_OBJECT && self->assetDepth == 1)
         safeCopy(self->currentAssetUrl, sizeof(self->currentAssetUrl), value, len);
@@ -163,6 +180,9 @@ void ReleaseJsonParser::sOnObjectStart(void* ctx) {
       self->currentAssetName[0] = '\0';
       self->currentAssetUrl[0] = '\0';
       self->currentAssetSize = 0;
+#if FREEINK_DEVICE_X4PRO
+      self->currentDigest[0] = 0;
+#endif
       self->lastKey = LastKey::NONE;
       break;
     case Position::IN_ASSET_OBJECT:

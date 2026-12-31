@@ -9,6 +9,16 @@
 void pinMode(int pin, int mode) { assert((pin == 20 || pin == 0) && mode == INPUT); }
 void delay(unsigned long ms) { assert(ms == 2); }
 
+#if FREEINK_DEVICE_X4PRO
+int main() {
+  uint8_t a = 1, b = 1;
+  assert(freeink::detectXteinkVerdict(&a, &b) == freeink::XteinkVerdict::Inconclusive);
+  assert(!a && !b && !Wire.pass && !Wire.checks && !Wire.reads);
+  assert(BoardConfig::ACTIVE.sensors.rtcAddr == 0x51);
+  assert(BoardConfig::ACTIVE.sensors.imuAddr == 0);
+  puts("X4 Pro: no C3 probing, RTC configured");
+}
+#else
 namespace original {
 freeink::XteinkVerdict detectXteinkVerdict(uint8_t*, uint8_t*);
 }
@@ -47,3 +57,4 @@ int main() {
   }
   puts("X3/X4: 65536 equivalent verdicts and scores, transient errors recovered, absent X4 sensors skipped");
 }
+#endif

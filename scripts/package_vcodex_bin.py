@@ -107,6 +107,15 @@ def package_vcodex_bin(source, target, env):
 
     version, base_version, build_seq = load_build_metadata(project_dir)
     validate_application_description(firmware_path, version, pio_env)
+    if pio_env.startswith("x4pro"):
+        # Import via an absolute path, also when the build runs under SCons.
+        import runpy
+        guard = runpy.run_path(str(project_dir / "scripts/pro_image.py"))
+        guard["check_table"]((build_dir / "partitions.bin").read_bytes())
+        payload = firmware_path.read_bytes()
+        candidate_sha = guard["digest"](payload)
+        guard["application"](payload, candidate_sha)
+        guard["require"](len(payload) <= 0x640000, "Pro image exceeds smaller supported slot")
     safe_version = sanitize_filename(version)
 
     output_dir = project_dir / "artifacts"
@@ -122,7 +131,12 @@ def package_vcodex_bin(source, target, env):
 
     artifact_name = f"{artifact_stem}.bin"
     artifact_path = output_dir / artifact_name
-    shutil.copy2(firmware_path, artifact_path)
+    if pio_env.startswith("x4pro"):
+        # Copy exactly the verified bytes, even if the build path changes.
+        artifact_path.write_bytes(payload)
+        artifact_path.with_suffix(".bin.sha256").write_bytes((candidate_sha + "\n").encode("ascii"))
+    else:
+        shutil.copy2(firmware_path, artifact_path)
 
     metadata = {
         "version": version,
@@ -135,6 +149,8 @@ def package_vcodex_bin(source, target, env):
         "board": "x4pro" if pio_env.startswith("x4pro") else "x4",
         "applicationVersion": version,
     }
+    if pio_env.startswith("x4pro"):
+        metadata.update(sha256=candidate_sha, firstInstallAllowed=False, compileOnly=True)
     if build_seq is not None:
         metadata["buildSequence"] = build_seq
     metadata_path = output_dir / f"{artifact_stem}.json"

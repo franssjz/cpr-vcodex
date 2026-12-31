@@ -18,10 +18,10 @@ DEFAULT_REPO = "franssjz/cpr-vcodex"
 # Historic name kept for callers that still import it; it is the C3 slot size.
 APP_PARTITION_SIZE = 6_553_600
 MIN_FIRMWARE_SIZE = 1_000_000
-VERSION_RE = re.compile(r"\b(?:2\.1\.0|\d+\.\d+\.\d+\.\d+)(?:[.-][0-9A-Za-z]+)?-[0-9A-Za-z._-]*cpr-vcodex\b")
-FIRMWARE_TAG_RE = re.compile(r"^(?:2\.1\.0|\d+\.\d+\.\d+\.\d+)(?:[.-][0-9A-Za-z]+)?-cpr-vcodex$")
+VERSION_RE = re.compile(r"\b(?:\d+\.\d+\.\d+\.\d+|2\.\d+\.\d+)(?:[.-][0-9A-Za-z]+)?-[0-9A-Za-z._-]*cpr-vcodex\b")
+FIRMWARE_TAG_RE = re.compile(r"^(?:\d+\.\d+\.\d+\.\d+|2\.\d+\.\d+)(?:[.-][0-9A-Za-z]+)?-cpr-vcodex$")
 # Release asset URLs retain suffix awareness so old X4 Pro links are not ever
-# rewritten to the C3 image while X4 Pro distribution is withdrawn.
+# rewritten to the C3 image. Experimental S3 assets must never enter Auto Flash.
 DOWNLOAD_URL_RE = re.compile(
     r"https://github\.com/[^/]+/[^/]+/releases/download/[^/]+/(?P<name>[^\"'\s<>/]+?)(?P<suffix>-x4pro)?\.bin"
 )
@@ -145,7 +145,7 @@ def select_firmware_asset(release: dict[str, Any]) -> dict[str, Any]:
         asset
         for asset in assets
         if str(asset.get("name", "")).endswith(".bin")
-        and not str(asset.get("name", "")).endswith(f"{X4PRO_TARGET.asset_suffix}.bin")
+        and "x4pro" not in str(asset.get("name", "")).lower()
     ]
     if len(bin_assets) == 1:
         return bin_assets[0]
@@ -178,8 +178,8 @@ def firmware_tag_sort_key(tag: str) -> tuple[int, int, int, int, int, str] | Non
         return None
 
     prefix = tag.removesuffix("-cpr-vcodex")
-    if prefix == "2.1.0":
-        return (2, 1, 0, 0, 1, tag)
+    if re.fullmatch(r"2\.\d+\.\d+", prefix):
+        return (*map(int, prefix.split(".")), 0, 1, tag)
     match = FIRMWARE_VERSION_PREFIX_RE.match(prefix)
     if not match:
         return None
@@ -247,6 +247,11 @@ def verify_firmware(target: FirmwareTarget, asset: dict[str, Any], firmware: byt
     label = asset.get("name") or f"{target.key} firmware"
     if expected_size is not None and int(expected_size) != firmware_size:
         raise RuntimeError(f"Downloaded {label} size mismatch: asset={expected_size}, downloaded={firmware_size}")
+    if target.key == C3_TARGET.key:
+        if firmware[:1] != b"\xe9" or firmware[12:14] != b"\x05\x00":
+            raise RuntimeError(f"Refusing non-ESP32-C3 asset for Auto Flash: {label}")
+        if asset.get("digest") and asset["digest"] != "sha256:" + hashlib.sha256(firmware).hexdigest():
+            raise RuntimeError(f"GitHub asset digest mismatch: {label}")
     if firmware_size < MIN_FIRMWARE_SIZE:
         raise RuntimeError(f"Downloaded {label} is suspiciously small: {firmware_size} bytes")
     if firmware_size > target.slot_size:
@@ -330,6 +335,8 @@ def rewrite_download_urls(text: str, urls_by_suffix: dict[str, str]) -> str:
     """Rewrite release download URLs, keeping the C3/X4 Pro asset distinction."""
 
     def replace(match: re.Match[str]) -> str:
+        if "x4pro" in match.group("name").lower():
+            return match.group(0)
         suffix = match.group("suffix") or ""
         return urls_by_suffix.get(suffix, match.group(0))
 

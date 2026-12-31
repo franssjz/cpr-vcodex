@@ -37,6 +37,7 @@
 #include "util/BmpViewerActivity.h"
 #include "util/FrontlightPanelActivity.h"
 #include "util/FullScreenMessageActivity.h"
+#include "util/ProBoot.h"
 
 namespace {
 constexpr uint8_t AUTO_UI_REFRESH_DEBT_THRESHOLD = 4;
@@ -109,11 +110,17 @@ void ActivityManager::renderTaskLoop() {
     RenderLock lock;
     if (currentActivity) {
       HalPowerManager::Lock powerLock;  // Ensure we don't go into low-power mode while rendering
-      // Night mode: the fork renders dark mode through GfxRenderer::setDarkMode()
-      // (SETTINGS.darkMode, refreshed every loop in main.cpp); upstream's
-      // screenInverted is an alias of that flag, so the panel polarity must NOT
-      // be inverted here as well or the screen double-inverts.
+                                        // Night mode: the fork renders dark mode through GfxRenderer::setDarkMode()
+                                        // (SETTINGS.darkMode, refreshed every loop in main.cpp); upstream's
+                                        // screenInverted is an alias of that flag, so the panel polarity must NOT
+                                        // be inverted here as well or the screen double-inverts.
+#if FREEINK_DEVICE_X4PRO
+      const bool home = currentActivity->isHomeActivity();
+#endif
       currentActivity->render(std::move(lock));
+#if FREEINK_DEVICE_X4PRO
+      if (home) ProBoot::homeRendered();
+#endif
     }
     // Notify any task blocked in requestUpdateAndWait() that the render is done.
     TaskHandle_t waiter = nullptr;
@@ -146,7 +153,12 @@ void ActivityManager::loop() {
   // onEnter() can queue a replacement before this loop is called (the reader
   // dispatcher does so on a splashless wake). Do not let that outgoing screen
   // handle input or overwrite the queued destination with its fallback route.
-  if (currentActivity && pendingAction == PendingAction::None) {
+#if FREEINK_DEVICE_X4PRO
+  const bool allowGlobalGestures = !ProBoot::safeMode();
+#else
+  constexpr bool allowGlobalGestures = true;
+#endif
+  if (allowGlobalGestures && currentActivity && pendingAction == PendingAction::None) {
     if (!currentActivity->isHomeActivity() && mappedInput.wasHomeGesture()) {
       if (currentActivity->handleHomeGesture()) {
         return;
@@ -173,7 +185,9 @@ void ActivityManager::loop() {
       pushActivity(std::make_unique<FrontlightPanelActivity>(renderer, mappedInput));
       return;
     }
-
+  }
+  if (currentActivity && pendingAction == PendingAction::None) {
+    // Recovery still needs picker input, without global Home or light gestures.
     // Note: do not hold a lock here, the loop() method must be responsible for acquire one if needed
     currentActivity->loop();
   }

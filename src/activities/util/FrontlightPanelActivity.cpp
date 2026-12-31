@@ -66,6 +66,7 @@ void FrontlightPanelActivity::onEnter() {
   warmth = Frontlight.warmth();
   lightOn = Frontlight.isOn();
   lightOnChanged = false;
+  backdropDark = renderer.isDarkMode();
 
   // Seed the touch tile's restore mode from the live setting, so toggling off
   // and back on within this session returns to the mode the user had.
@@ -101,6 +102,7 @@ void FrontlightPanelActivity::persistLightSettings() {
 }
 
 void FrontlightPanelActivity::onExit() {
+  if (lightOnChanged) lightOn = Frontlight.isOn();
   persistLightSettings();
   Activity::onExit();
 }
@@ -141,6 +143,9 @@ void FrontlightPanelActivity::onTileEvent(const fui::ActionEvent& event, void* u
 }
 
 void FrontlightPanelActivity::runTile(const int idx) {
+  // The new label or checked state already confirms the tap. A focus flash
+  // would leave a disabled toggle looking selected until the next repaint.
+  app.clearTapFlash();
   switch (idx) {
     case 0:  // Night mode (inverted output polarity, applied to the whole UI)
       SETTINGS.screenInverted = SETTINGS.screenInverted ? 0 : 1;
@@ -224,6 +229,13 @@ bool FrontlightPanelActivity::handleHomeGesture() {
 }
 
 void FrontlightPanelActivity::loop() {
+  // A global Home or Power shortcut can toggle the light while the sheet
+  // is open. Keep its icon and the value persisted on dismissal in sync.
+  if (Frontlight.present() && lightOn != Frontlight.isOn()) {
+    lightOn = Frontlight.isOn();
+    lightOnChanged = true;
+    requestUpdate();
+  }
   const auto touch = routeTouch(mappedInput, false, /*routeHeld=*/true);
   if (touch.routed) {
     if (app.invalidated()) requestUpdate();
@@ -410,6 +422,15 @@ void FrontlightPanelActivity::buildPanelScreen(UiScreen& screen) {
 }
 
 void FrontlightPanelActivity::render(RenderLock&&) {
+  // The sheet redraws only its own area. Update the underlying page once
+  // under the render lock, including when a schedule changes the mode.
+  const bool dark = SETTINGS.darkMode != 0;
+  if (backdropDark != dark) {
+    renderer.setDarkMode(dark);
+    if (renderer.hasFrameBuffer()) renderer.invertScreen();
+    backdropDark = dark;
+    cleanRefreshPending = true;
+  }
   panelBottom = computePanelBottom();
 
   // fui::sheet draws the card body, its bottom rule, and the grabber during

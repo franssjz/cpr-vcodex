@@ -22,6 +22,12 @@ class FileBrowserActivity final : public UiListActivity {
   void deleteSelected();
 
   Mode mode = Mode::Books;
+#if FREEINK_DEVICE_X4PRO
+  static constexpr size_t RECOVERY_WINDOW = 32;
+  size_t recoveryOffset = 0;
+  bool recoveryMore = false;
+  bool recoveryPicker() const;
+#endif
 
   // Files state
   std::string basepath = "/";

@@ -133,6 +133,57 @@ index 638cffc..e906715 100644
 +  bool writeUtcTm(const struct tm& utc);
 +  bool getUtcTime(uint8_t& hour, uint8_t& minute, bool forceRefresh = false) const;
  };
+diff --git a/src/HalGPIO.cpp b/src/HalGPIO.cpp
+--- a/src/HalGPIO.cpp
++++ b/src/HalGPIO.cpp
+@@ -53,6 +53,7 @@
+ static bool pressedThisFrame[NUM_BUTTONS] = {};
+ static bool releasedThisFrame[NUM_BUTTONS] = {};
+ static unsigned long buttonPressTime[NUM_BUTTONS] = {};
++static uint32_t lastPowerHold = 0;
+ static bool syntheticButtonDown[NUM_BUTTONS] = {};
+ static bool simulatorSleepRequested = false;
+ static bool coverButtonDown[NUM_BUTTONS] = {};
+@@ -450,6 +451,8 @@
+         break;
+       if (!coverButtonDown[event.button])
+         releasedThisFrame[event.button] = true;
++      if (event.button == HalGPIO::BTN_POWER)
++        lastPowerHold = SDL_GetTicks() - buttonPressTime[event.button];
+       syntheticButtonDown[event.button] = false;
+       break;
+     case SyntheticAction::CoverDown:
+@@ -483,6 +486,7 @@
+ } // namespace
+ 
+ static void clearButtonState() {
++  lastPowerHold = 0;
+   for (int i = 0; i < NUM_BUTTONS; i++) {
+     pressedThisFrame[i] = false;
+     releasedThisFrame[i] = false;
+@@ -624,6 +628,8 @@
+       if (btn >= 0 && buttonAvailable(btn)) {
+         if (!coverButtonDown[btn])
+           releasedThisFrame[btn] = true;
++        if (btn == BTN_POWER)
++          lastPowerHold = SDL_GetTicks() - buttonPressTime[btn];
+       }
+     } else if (e.type == SDL_MOUSEBUTTONDOWN &&
+                e.button.button == SDL_BUTTON_LEFT) {
+@@ -720,10 +726,9 @@
+ }
+ 
+ unsigned long HalGPIO::getPowerButtonHeldTime() const {
+-  const uint8_t *state = SDL_GetKeyboardState(NULL);
+-  if ((!state[buttonScancode[BTN_POWER]] && !syntheticButtonDown[BTN_POWER]) ||
+-      buttonPressTime[BTN_POWER] == 0)
+-    return 0;
++  // The SDK exposes the duration of the most recently completed press too.
++  if (!isPressed(BTN_POWER))
++    return lastPowerHold;
+   return SDL_GetTicks() - buttonPressTime[BTN_POWER];
+ }
+ 
 diff --git a/src/HalGPIO.h b/src/HalGPIO.h
 index 4a060f9..19dd2f4 100644
 --- a/src/HalGPIO.h

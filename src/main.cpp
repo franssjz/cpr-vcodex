@@ -64,6 +64,7 @@
 #include "util/ButtonNavigator.h"
 #include "util/CprVcodexLogs.h"
 #include "util/PluginEvents.h"
+#include "util/ProBoot.h"
 #include "util/ReaderSchedule.h"
 #include "util/ScreenshotUtil.h"
 #include "util/TimeUtils.h"
@@ -538,6 +539,13 @@ void ensureSdFontLoaded() {
   }
 }
 
+#if FREEINK_DEVICE_X4PRO
+namespace {
+bool proRecoveryLoop = false;
+bool proFontsReady = false;
+}  // namespace
+#endif
+
 void setupDisplayAndFonts(bool seamless = false, bool loadReaderResources = true) {
 #if !FREEINK_MCU_C3
   // C3 resolves its controller in HalGPIO::begin() before SPI claims the
@@ -559,7 +567,11 @@ void setupDisplayAndFonts(bool seamless = false, bool loadReaderResources = true
   LOG_DBG("MAIN", "Display initialized");
 
   // Initialize font decompressor for compressed reader fonts
-  if (!fontDecompressor.init()) {
+  const bool fontsReady = fontDecompressor.init();
+#if FREEINK_DEVICE_X4PRO
+  proFontsReady = fontsReady;
+#endif
+  if (!fontsReady) {
     LOG_ERR("MAIN", "Font decompressor init failed");
   }
   fontCacheManager.setFontDecompressor(&fontDecompressor);
@@ -579,6 +591,10 @@ void setupDisplayAndFonts(bool seamless = false, bool loadReaderResources = true
 #endif  // OMIT_FONTS
   refreshUiFontsForCurrentLanguage();
 
+#if FREEINK_DEVICE_X4PRO
+  // The rescue picker must work even when SD fonts or their catalog are bad.
+  if (ProBoot::safeMode() || ProBoot::checking()) return;
+#endif
   // Register the resolver even on a network boot, so restoring the selected
   // font afterward works without another reboot. Defer its SD data until then.
   if (Storage.ready()) {
@@ -603,6 +619,9 @@ void setup() {
 #endif
 #endif
 
+#if FREEINK_DEVICE_X4PRO
+  ProBoot::begin();
+#endif
   HalSystem::begin();
   // checkPanic() clears the watchdog capture marker after a successful SD
   // dump, so retain the boot classification for the later activity route.
@@ -610,7 +629,11 @@ void setup() {
 
   // Read-and-clear so a panic later in setup() doesn't loop into silent reboot.
   // Bound the target range too — RTC_NOINIT memory is uninitialized on cold boot.
+#if FREEINK_DEVICE_X4PRO
+  const bool isSilentReboot = !ProBoot::checking() && !ProBoot::safeMode() && silentRebootMagic == SILENT_REBOOT_MAGIC;
+#else
   const bool isSilentReboot = (silentRebootMagic == SILENT_REBOOT_MAGIC);
+#endif
   const uint32_t snapshotTarget =
       (isSilentReboot && silentRebootTarget <= SILENT_REBOOT_TARGET_MAX) ? silentRebootTarget : 0;
   const bool silentRebootLightOn = isSilentReboot && (silentRebootPayload & SILENT_REBOOT_LIGHT_ON) != 0;
@@ -624,18 +647,20 @@ void setup() {
   gpio.begin();
   powerManager.begin();
 
-  // The X4 Pro stock bootloader has app rollback enabled and the flashers write
-  // the new slot as NEW. The Arduino core self-confirms when its sdkconfig has
-  // rollback support; do it explicitly as well so a crash later in setup()
-  // cannot roll the device back to the previous slot. No-op on the C3 boards.
+#if !FREEINK_DEVICE_X4PRO
   esp_ota_mark_app_valid_cancel_rollback();
+#endif
 
   const auto wakeupReason = gpio.getWakeupReason();
   // Sample the wake hold now — a click wake is released within milliseconds of
   // boot — but defer the sleep-or-boot decision until SETTINGS is loaded below:
   // click-to-wake is a setting, and an X4 battery power-off cuts all power, so
   // only SD state survives to the next boot.
-  const bool wakeHoldVerified = wakeupReason != HalGPIO::WakeupReason::PowerButton || gpio.verifyPowerButtonWakeup();
+  const bool wakeHoldVerified = wakeupReason != HalGPIO::WakeupReason::PowerButton ||
+#if FREEINK_DEVICE_X4PRO
+                                ProBoot::checking() || ProBoot::safeMode() ||
+#endif
+                                gpio.verifyPowerButtonWakeup();
 
   // X4 Pro and X4 Classic both map BTN_UP to GPIO0 — an ESP32-S3 boot strap — so
   // gate recovery on the non-strap Down key (GPIO7) to avoid a stuck-in-recovery loop.
@@ -643,6 +668,83 @@ void setup() {
                                                                                      : MappedInputManager::Button::Up;
   const bool recoveryFirmwareMode = wakeupReason == HalGPIO::WakeupReason::PowerButton && !BoardConfig::isPaperMono() &&
                                     mappedInputManager.isPressed(recoveryButton);
+
+#if FREEINK_DEVICE_X4PRO
+  // Keep the recovery path independent of profiles, plugins, cached books
+  // and the heavy normal startup. Never write a second image during a trial.
+  bool mounted = ProBoot::mountedEarly() || Storage.begin();
+#ifdef SIMULATOR
+  if (ProBoot::fault("sd")) mounted = false;
+#endif
+  if (!mounted || !Storage.ready()) {
+    ProBoot::fail("SD mount");
+    setupDisplayAndFonts(false, false);
+    activityManager.goToFullScreenMessage(tr(STR_FEED_SD_ERROR), EpdFontFamily::BOLD);
+    proRecoveryLoop = true;
+    return;
+  }
+  bool touchReady = gpio.hasTouch();
+#ifdef SIMULATOR
+  if (ProBoot::fault("touch")) touchReady = false;
+#endif
+  if (ProBoot::checking() && (recoveryFirmwareMode || !touchReady)) ProBoot::fail("touch or recovery");
+  if (recoveryFirmwareMode) ProBoot::enterRecovery();
+  if (ProBoot::checking() && !ProBoot::safeMode()) {
+    // A mounted flag alone does not demonstrate that the SD root can be read.
+    auto root = Storage.open("/");
+    bool readable = root && root.isDirectory();
+    if (root) root.close();
+#ifdef SIMULATOR
+    if (ProBoot::fault("root")) readable = false;
+#endif
+    if (!readable) ProBoot::fail("SD root");
+  }
+  if (ProBoot::safeMode()) {
+    LOG_INF("PRO", "Safe mode, skipping normal boot");
+    UITheme::getInstance().reload();
+    ButtonNavigator::setMappedInputManager(mappedInputManager);
+    setupDisplayAndFonts(false, false);
+    if (ProBoot::updatesLocked()) {
+      activityManager.goToFullScreenMessage(tr(STR_UPDATE_FAILED), EpdFontFamily::BOLD);
+    } else {
+      activityManager.replaceActivity(std::make_unique<SdFirmwareUpdateActivity>(renderer, mappedInputManager, true));
+    }
+    proRecoveryLoop = true;
+    return;
+  }
+
+  // Probe built-in resources before opening private app data. Keep the
+  // actual Home render as a separate mandatory check before confirmation.
+  if (ProBoot::checking()) {
+    setupDisplayAndFonts(false, false);
+    bool ready = proFontsReady && renderer.hasFrameBuffer() && renderer.getScreenWidth() == 480 &&
+                 renderer.getScreenHeight() == 800;
+#ifdef SIMULATOR
+    ready = ready && !ProBoot::fault("framebuffer");
+#endif
+    if (ready) {
+      renderer.clearScreen();
+      renderer.drawCenteredText(UI_10_FONT_ID, 380, tr(STR_VALIDATING_FIRMWARE));
+      renderer.displayBuffer(HalDisplay::HALF_REFRESH);
+#ifdef SIMULATOR
+      ready = !ProBoot::fault("busy");
+#else
+      const auto controller = display.getController();
+      const bool supported = controller == HalDisplay::Controller::SSD1677 ||
+                             controller == HalDisplay::Controller::UC8179 ||
+                             controller == HalDisplay::Controller::UC8279;
+      ready = supported && digitalRead(BoardConfig::ACTIVE.display.busy) ==
+                               (controller == HalDisplay::Controller::SSD1677 ? LOW : HIGH);
+#endif
+    }
+    if (!ready) {
+      ProBoot::fail("diagnostic display");
+      proRecoveryLoop = true;
+      return;
+    }
+    LOG_INF("PRO", "Built-in display and SD diagnostic passed");
+  }
+#endif
 
   halTiltSensor.begin();
   halClock.begin();
@@ -661,12 +763,14 @@ void setup() {
 
   // SD Card Initialization
   // We need 6 open files concurrently when parsing a new chapter
+#if !FREEINK_DEVICE_X4PRO
   if (!Storage.begin()) {
     LOG_ERR("MAIN", "SD card initialization failed");
     setupDisplayAndFonts(isSilentReboot);
     activityManager.goToFullScreenMessage("SD card error", EpdFontFamily::BOLD);
     return;
   }
+#endif
   // Stamp all SdFat creates/syncs with RTC time when available, else last Sync Day.
   TimeUtils::registerSdFatDateTimeCallback();
 
@@ -825,7 +929,11 @@ void setup() {
   // not keep re-entering flashcards. Recovery, Back and crash routing still win.
   std::string flashcardResumePath;
   if (isPersistedSleepWake && !skipFlashcardsLoad) flashcardResumePath = APP_STATE.flashcardResumePath;
-  if (!APP_STATE.flashcardResumePath.empty()) {
+  if (!APP_STATE.flashcardResumePath.empty()
+#if FREEINK_DEVICE_X4PRO
+      && !ProBoot::checking()
+#endif
+  ) {
     APP_STATE.flashcardResumePath.clear();
     APP_STATE.saveToFile();
   }
@@ -845,7 +953,15 @@ void setup() {
   BootRecovery::enterStage(BootRecovery::BootStage::DisplayAndFonts);
   // Fresh network boots need UI fonts but no SD reader fonts. Normal exits
   // restore reader resources or restart Home.
-  setupDisplayAndFonts(resume != BootResume::Splash, !otaBoot && !koReaderRecoveryBoot);
+#if FREEINK_DEVICE_X4PRO
+  if (ProBoot::checking()) {
+    renderer.setDarkMode(SETTINGS.darkMode);
+    refreshUiFontsForCurrentLanguage();
+  } else
+#endif
+  {
+    setupDisplayAndFonts(resume != BootResume::Splash, !otaBoot && !koReaderRecoveryBoot);
+  }
 
   // Firmware-side equivalent of FreeInk SDK 6644bf2: a sunlight-fading
   // refresh powers the X4 panel down afterwards, but its first paint after a
@@ -935,7 +1051,12 @@ void setup() {
   // Output polarity is resolved per render by ActivityManager (night mode
   // inverts only the reading surfaces), so nothing to restore here.
 
-  if (recoveryFirmwareMode) {
+#if FREEINK_DEVICE_X4PRO
+  if (ProBoot::checking()) {
+    activityManager.goHome();
+  } else
+#endif
+      if (recoveryFirmwareMode) {
     // Skip normal home/reader routing and keep recovery self-contained: Back
     // cannot escape the firmware picker while recoveryMode is true.
     activityManager.replaceActivity(
@@ -1018,6 +1139,38 @@ void setup() {
     }
   }
 
+#if FREEINK_DEVICE_X4PRO
+  if (ProBoot::checking()) {
+    // Drain the pending splash -> Home transition, then wait for the real
+    // render task. A splash alone must never pass the first-boot check.
+    activityManager.loop();
+    activityManager.requestUpdateAndWait();
+    bool ready = gpio.hasTouch();
+    {
+      // Home can immediately queue another cover render. Sample BUSY only
+      // between renders, after the panel driver has returned.
+      RenderLock lock;
+      ready = ready && renderer.hasFrameBuffer();
+#ifdef SIMULATOR
+      ready = ready && !ProBoot::fault("display") && !ProBoot::fault("rollback") && !ProBoot::fault("no-backup");
+#else
+      const auto controller = display.getController();
+      const int idleLevel = controller == HalDisplay::Controller::SSD1677 ? LOW : HIGH;
+      ready = ready && digitalRead(BoardConfig::ACTIVE.display.busy) == idleLevel;
+#endif
+    }
+    ProBoot::finish(ready);
+    if (ProBoot::safeMode()) {
+      activityManager.goToFullScreenMessage(tr(STR_UPDATE_FAILED), EpdFontFamily::BOLD);
+      proRecoveryLoop = true;
+      return;
+    }
+    {
+      RenderLock lock;
+      sdFontSystem.begin(renderer, true);
+    }
+  }
+#endif
   BootRecovery::markBootCompleted();
 
   if (resume == BootResume::Silent) {
@@ -1050,6 +1203,13 @@ void loop() {
   gpio.setSharedConfirmPowerShortPressEmitsPower(SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::SLEEP);
   mappedInputManager.update();
 
+#if FREEINK_DEVICE_X4PRO
+  if (proRecoveryLoop) {
+    activityManager.loop();
+    delay(10);
+    return;
+  }
+#endif
   if (activityManager.requiresExclusiveStorageLoop()) {
     // USB Drive handed the raw SD card to the host. Do not run screenshots,
     // sleep, shortcuts, or normal navigation while its filesystem is detached.
@@ -1179,48 +1339,34 @@ void loop() {
     screenshotComboActive = false;
   }
 
-  // Consume the second X4 Pro power-button release so it does not also run a
-  // configured short-power action after toggling the frontlight.
-  if (handleX4ProFrontlightDoubleClick()) {
-    return;
-  }
-
   const bool x4ProDoubleClickPwrLight = BoardConfig::isX4Pro() && SETTINGS.doubleClickPwrLight;
   const bool powerStatsShortcut = SETTINGS.longPwrBtn == CrossPointSettings::LONG_PWR_READING_STATS;
-  if (powerStatsShortcut && gpio.isPressed(HalGPIO::BTN_POWER) &&
-      gpio.getPowerButtonHeldTime() > X4PRO_POWER_CLICK_MAX_HOLD_MS)
-    lastX4ProPowerClickAt = 0;
-
 #if FREEINK_CAP_TOUCH
-  // A single X4 Pro power click becomes Confirm only after the frontlight
-  // double-click window expires without a second click.
-  mappedInputManager.setPowerConfirmClickFrame(false);
-  if (SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::PWR_CONFIRM && x4ProDoubleClickPwrLight) {
-    if (lastX4ProPowerClickAt != 0 && millis() - lastX4ProPowerClickAt > X4PRO_POWER_DOUBLE_CLICK_MS) {
+  // Resolve both clicks before dispatching any short action. In particular,
+  // the first release must not turn a page or refresh underneath the light.
+  mappedInputManager.setPowerClickFrame(false);
+  if (x4ProDoubleClickPwrLight) {
+    if (handleX4ProFrontlightDoubleClick()) return;
+    const bool held = gpio.isPressed(HalGPIO::BTN_POWER);
+    const auto duration = gpio.getPowerButtonHeldTime();
+    if (held && duration > X4PRO_POWER_CLICK_MAX_HOLD_MS) lastX4ProPowerClickAt = 0;
+    const bool single =
+        !held && lastX4ProPowerClickAt != 0 && millis() - lastX4ProPowerClickAt > X4PRO_POWER_DOUBLE_CLICK_MS;
+    if (single) {
       lastX4ProPowerClickAt = 0;
-      mappedInputManager.setPowerConfirmClickFrame(true);
+      if (SETTINGS.shortPwrBtn == CrossPointSettings::SLEEP) {
+        enterDeepSleep();
+        return;
+      }
     }
-    // A release held too long to be a double-click candidate (but still within
-    // the normal Confirm press duration) never reaches handleX4ProFrontlightDoubleClick's
-    // click tracking above, so it needs its own Confirm check here.
-    if (mappedInputManager.wasReleased(MappedInputManager::Button::Power) &&
-        gpio.getPowerButtonHeldTime() > X4PRO_POWER_CLICK_MAX_HOLD_MS &&
-        gpio.getPowerButtonHeldTime() <= SETTINGS.getPowerButtonDuration()) {
-      mappedInputManager.setPowerConfirmClickFrame(true);
-    }
+    // A longer release can be a short action but never a double click.
+    const bool direct = gpio.wasReleased(HalGPIO::BTN_POWER) && duration > X4PRO_POWER_CLICK_MAX_HOLD_MS &&
+                        duration <= SETTINGS.getPowerButtonDuration();
+    mappedInputManager.setPowerClickFrame(single || direct);
+  } else {
+    lastX4ProPowerClickAt = 0;
   }
 #endif
-
-  // Same deferral for SLEEP: getPowerButtonDuration() drops to 10ms so a quick
-  // tap sleeps the device, which otherwise fires on button-down and never lets
-  // a second click land. Sleep only once the double-click window has passed.
-  if (SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::SLEEP && x4ProDoubleClickPwrLight &&
-      lastX4ProPowerClickAt != 0 && millis() - lastX4ProPowerClickAt > X4PRO_POWER_DOUBLE_CLICK_MS) {
-    lastX4ProPowerClickAt = 0;
-    enterDeepSleep();
-    // This should never be hit as `enterDeepSleep` calls esp_deep_sleep_start
-    return;
-  }
 
   const unsigned long sleepTimeoutMs = SETTINGS.getSleepTimeoutMs();
   if (sleepTimeoutMs > 0 && millis() - lastActivityTime >= sleepTimeoutMs) {
@@ -1299,6 +1445,13 @@ void loop() {
 
   const unsigned long activityStartTime = millis();
   activityManager.loop();
+#if FREEINK_DEVICE_X4PRO
+  static bool bootCompleted = false;
+  if (!bootCompleted && millis() > 5000) {
+    ProBoot::finish(true);
+    bootCompleted = true;
+  }
+#endif
   TimeUtils::tickSystemClockFromRtc();
   const unsigned long activityDuration = millis() - activityStartTime;
   // Long foreground operations should not count as idle time.

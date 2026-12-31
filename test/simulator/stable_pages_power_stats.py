@@ -79,13 +79,18 @@ def run_case(program, root, name, metadata='valid', settings=None, events=None, 
     return sd, log, pictures
 
 
-def settings_case(program, root):
+def settings_case(program, root, touch=False):
     # Exit to Home, open its first shortcut, switch to Reader, wrap to the last
     # row (status bar), toggle stable pages, then select the Controls power row.
     events = ['6500:BACK', '10000:DOWN', '11200:ENTER', '12400:ENTER', '13600:UP',
               '14800:ENTER', '16000:DOWN', '17200:ENTER', '19000:BACK', '20200:BACK', '21400:ENTER']
-    events += [f'{22600 + i * 1000}:DOWN' for i in range(7)]
-    events += ['30000:ENTER', '35000:QUIT']
+    if touch:
+        # The Home key and gesture settings move Long Power Button Press to row 10.
+        events += ['24200:TAP:198,745']
+    else:
+        events += [f'{22600 + i * 1000}:DOWN' for i in range(7)]
+        events += ['30000:ENTER']
+    events += ['35000:QUIT']
     sd, log, _ = run_case(program, root, 'device-settings', settings={
         'stablePageNumbers': 0, 'longPwrBtn': 0, 'settingsShortcutOrder': 0,
         'browseFilesShortcut': 1, 'syncDayShortcut': 1,
@@ -101,12 +106,13 @@ def main():
     parser.add_argument('program', type=Path)
     parser.add_argument('--output-parent', type=Path, default=Path(tempfile.gettempdir()))
     parser.add_argument('--only-settings', action='store_true')
+    parser.add_argument('--touch', action='store_true', help='Use the touch and Home key controls layout')
     args = parser.parse_args()
     root = Path(tempfile.mkdtemp(prefix='stable-pages-power-', dir=args.output_parent)).resolve()
     program = args.program.resolve()
     print(f'Artifacts: {root}', flush=True)
     if args.only_settings:
-        settings_case(program, root)
+        settings_case(program, root, args.touch)
         print('PASS device settings persistence', flush=True)
         return
     results = {}
@@ -164,7 +170,7 @@ def main():
     _, log, _ = run_case(program, root, 'default-hold-sleep', settings={'longPwrBtn': 0},
                         events='6500:POWER:700;9500:QUIT')
     assert 'Entering activity: Sleep' in log and 'Entering activity: ReadingStats' not in log
-    settings_case(program, root)
+    settings_case(program, root, args.touch)
     (root / 'result.json').write_text(json.dumps({'result': 'PASS', 'cases': 14}, indent=2))
     print('PASS stable page footer and power shortcut regressions', flush=True)
 

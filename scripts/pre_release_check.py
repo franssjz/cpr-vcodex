@@ -115,7 +115,7 @@ def get_base_version(project_dir: Path) -> str:
 
 
 def parse_release_tag(tag: str, base_version: str) -> int:
-    if tag == f"{base_version}-cpr-vcodex" and base_version == "2.1.0":
+    if tag == f"{base_version}-cpr-vcodex" and re.fullmatch(r"2\.\d+\.\d+", base_version):
         return 0
     match = re.fullmatch(rf"{re.escape(base_version)}\.(\d+)-cpr-vcodex", tag)
     if not match:

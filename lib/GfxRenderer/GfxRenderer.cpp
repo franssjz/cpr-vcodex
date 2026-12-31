@@ -1860,6 +1860,23 @@ void GfxRenderer::displayBuffer(HalDisplay::RefreshMode refreshMode) const {
   display.displayBuffer(refreshMode, fadingFix);
 }
 
+#if FREEINK_DEVICE_X4PRO
+void GfxRenderer::displayProgressWindow(int top, int bottom) const {
+#ifndef SIMULATOR
+  const auto* panel = display.getControllerName();
+  if (!promotedRefreshPending_ && panel && (!strcmp(panel, "UC8179") || !strcmp(panel, "UC8279")) && top >= 0 &&
+      top < bottom && bottom <= getScreenHeight()) {
+    int ax, ay, bx, by;
+    rotateCoordinates(orientation, 0, top, &ax, &ay, panelWidth, panelHeight);
+    rotateCoordinates(orientation, getScreenWidth() - 1, bottom - 1, &bx, &by, panelWidth, panelHeight);
+    display.displayWindow(std::min(ax, bx), std::min(ay, by), std::abs(ax - bx) + 1, std::abs(ay - by) + 1, fadingFix);
+    return;
+  }
+#endif
+  displayBuffer();
+}
+#endif
+
 void GfxRenderer::displayBufferAsync(HalDisplay::RefreshMode refreshMode) const {
   refreshMode = applyPromotedRefresh(refreshMode);
   // The async path has no turn-off-screen hook, which the sunlight fading fix

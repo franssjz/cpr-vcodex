@@ -1,4 +1,5 @@
 :root {
+  --pro-danger: #9c2c14;
   --site-width: 1280px;
   --site-header-bg: #ffffff;
   --site-control-bg: #ffffff;
@@ -9,6 +10,7 @@
 }
 
 html[data-theme="dark"] {
+  --pro-danger: #ffb59a;
   color-scheme: dark;
   --site-header-bg: #181820;
   --site-control-bg: #181820;
@@ -127,4 +129,22 @@ html[data-theme="dark"] {
     max-width: none;
     width: 100%;
   }
+}
+
+.pro-warning {
+  display: grid;
+  gap: 8px;
+  margin-top: 20px;
+  padding: 14px 16px;
+  border-inline-start: 4px solid var(--pro-danger);
+  background: color-mix(in srgb, var(--pro-danger) 7%, transparent);
+  color: var(--pro-danger);
+  font-size: 15px;
+  line-height: 1.5;
+}
+.pro-warning a {
+  color: var(--site-text);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  font-weight: 600;
 }

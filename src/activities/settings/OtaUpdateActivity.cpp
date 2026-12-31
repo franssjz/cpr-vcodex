@@ -13,6 +13,7 @@
 #include "fontIds.h"
 #include "network/OtaUpdater.h"
 #include "util/NetworkMemory.h"
+#include "util/ProBoot.h"
 #include "version.h"
 
 namespace {
@@ -46,6 +47,12 @@ std::string buildNewVersionLine(const OtaUpdater& updater) {
 }  // namespace
 
 void OtaUpdateActivity::checkForUpdateNow() {
+#if FREEINK_DEVICE_X4PRO
+  if (ProBoot::updatesLocked()) {
+    finish();
+    return;
+  }
+#endif
   LOG_DBG("OTA", "WiFi connected, checking for update");
 
   NetworkMemory::prepareBeforeNetwork(renderer, "OTA", "pre-check");
@@ -118,6 +125,14 @@ void OtaUpdateActivity::onWifiSelectionComplete(const bool success) {
 
 void OtaUpdateActivity::onEnter() {
   Activity::onEnter();
+#if FREEINK_DEVICE_X4PRO
+  if (ProBoot::updatesLocked()) {
+    state = FAILED;
+    failedDetail = tr(STR_DISABLED);
+    requestUpdate();
+    return;
+  }
+#endif
 
   NetworkMemory::prepareBeforeNetwork(renderer, "OTA", "enter");
 
@@ -150,6 +165,9 @@ void OtaUpdateActivity::render(RenderLock&&) {
   const auto pageWidth = renderer.getScreenWidth();
   const auto pageHeight = renderer.getScreenHeight();
 
+#if FREEINK_DEVICE_X4PRO
+  const bool progressOnly = state == UPDATE_IN_PROGRESS && lastUpdaterPercentage != UNINITIALIZED_PERCENTAGE;
+#endif
   renderer.clearScreen();
 
   GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight}, tr(STR_UPDATE));
@@ -236,6 +254,12 @@ void OtaUpdateActivity::render(RenderLock&&) {
                                      EpdFontFamily::REGULAR, UITheme::TextVerticalAlignment::TOP);
   }
 
+#if FREEINK_DEVICE_X4PRO
+  if (progressOnly) {
+    renderer.displayProgressWindow(top, top + 4 * (height + metrics.verticalSpacing) + metrics.progressBarHeight);
+    return;
+  }
+#endif
   renderer.displayBuffer();
 }
 

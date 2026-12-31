@@ -62,6 +62,13 @@ void Scanner::feed(const uint8_t* data, size_t len) {
           mismatchFound = true;
           return;
         }
+#if FREEINK_DEVICE_X4PRO
+        if (matchFound) {
+          mismatchFound = true;
+          return;
+        }
+        matchFound = true;
+#endif
       } else if (nameLen < MAX_NAME && c > 0x20 && c < 0x7F) {
         captured[nameLen++] = c;
       } else {

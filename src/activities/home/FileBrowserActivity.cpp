@@ -24,6 +24,7 @@
 #include "fontIds.h"
 #include "util/BookCacheUtils.h"
 #include "util/BookIdentity.h"
+#include "util/ProBoot.h"
 
 namespace fui = freeink::ui;
 
@@ -92,7 +93,14 @@ FileBrowserActivity::FileBrowserActivity(GfxRenderer& renderer, MappedInputManag
       mode(mode),
       basepath(initialPath.empty() ? "/" : std::move(initialPath)) {}
 
+#if FREEINK_DEVICE_X4PRO
+bool FileBrowserActivity::recoveryPicker() const { return mode == Mode::PickFirmware && ProBoot::safeMode(); }
+#endif
+
 void FileBrowserActivity::loadFiles() {
+#if FREEINK_DEVICE_X4PRO
+  recoveryMore = false;
+#endif
   files.clear();
   completedFileStates.clear();
   prewarmedStart = -1;  // new folder contents: re-prewarm the visible window
@@ -110,6 +118,39 @@ void FileBrowserActivity::loadFiles() {
     root.close();
     return;
   }
+
+#if FREEINK_DEVICE_X4PRO
+  if (recoveryPicker()) {
+    // No directory index, stats or writable settings required. Page in SD
+    // order, sort only the visible batch and reserve two navigation rows.
+    files.reserve(RECOVERY_WINDOW + 2);
+    size_t skip = recoveryOffset;
+    for (auto file = root.openNextFile(); file; file = root.openNextFile()) {
+      const auto len = file.getName(fileNameBuffer.get(), NAME_BUFFER_SIZE);
+      if (!len || len >= NAME_BUFFER_SIZE - 1 || fileNameBuffer[0] == '.') continue;
+      const std::string_view name(fileNameBuffer.get());
+      const bool dir = file.isDirectory();
+      if (name == "System Volume Information" || (!dir && !FsHelpers::checkFileExtension(name, ".bin"))) continue;
+      if (skip) {
+        --skip;
+        continue;
+      }
+      if (files.size() == RECOVERY_WINDOW) {
+        recoveryMore = true;
+        break;
+      }
+      files.emplace_back(name);
+      if (dir) files.back() += '/';
+    }
+    root.close();
+    FsHelpers::sortFileList(files);
+    LOG_INF("FW", "Recovery window offset=%u entries=%u more=%d", static_cast<unsigned>(recoveryOffset),
+            static_cast<unsigned>(files.size()), recoveryMore);
+    if (recoveryOffset) files.insert(files.begin(), tr(STR_PREV_PAGE));
+    if (recoveryMore) files.emplace_back(tr(STR_NEXT_PAGE));
+    return;
+  }
+#endif
 
   // Size `files` once before the fill loop: doubling growth on a large folder
   // holds the old and new string blocks live across the final realloc. The
@@ -362,6 +403,21 @@ void FileBrowserActivity::activateSelected() {
   // shrank the list; the next render re-registers the rows.
   if (nav.selected < 0 || nav.selected >= listCount()) return;
 
+#if FREEINK_DEVICE_X4PRO
+  if (recoveryPicker()) {
+    const bool prev = recoveryOffset && nav.selected == 0;
+    const bool next = recoveryMore && nav.selected == listCount() - 1;
+    if (prev || next) {
+      RenderLock lock(*this);
+      recoveryOffset = prev ? recoveryOffset - RECOVERY_WINDOW : recoveryOffset + RECOVERY_WINDOW;
+      loadFiles();
+      nav.selected = nav.top = 0;
+      lock.unlock();
+      requestUpdate();
+      return;
+    }
+  }
+#endif
   const std::string& entry = files[nav.selected];
   bool isDirectory = (entry.back() == '/');
 
@@ -383,6 +439,9 @@ void FileBrowserActivity::activateSelected() {
 
   if (isDirectory) {
     basepath += entry.substr(0, entry.length() - 1);
+#if FREEINK_DEVICE_X4PRO
+    recoveryOffset = 0;
+#endif
     loadFiles();
     nav.selected = 0;
     nav.top = 0;
@@ -602,6 +661,9 @@ bool FileBrowserActivity::handleButtons() {
           RenderLock lock(*this);
           basepath.replace(basepath.find_last_of('/'), std::string::npos, "");
           if (basepath.empty()) basepath = "/";
+#if FREEINK_DEVICE_X4PRO
+          recoveryOffset = 0;
+#endif
           loadFiles();
 
           const auto pos = oldPath.find_last_of('/');

@@ -855,6 +855,9 @@ void TxtReaderActivity::render(RenderLock&&) {
 }
 
 void TxtReaderActivity::renderPage() {
+#if FREEINK_DEVICE_X4PRO && !defined(SIMULATOR)
+  const ReaderUtils::ReaderRefreshScope readerRefresh;
+#endif
   const int lineHeight = renderer.getLineHeight(cachedFontId);
   const int contentWidth = viewportWidth;
 

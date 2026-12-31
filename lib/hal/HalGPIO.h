@@ -2,6 +2,9 @@
 
 #include <Arduino.h>
 #include <InputManager.h>
+#if FREEINK_DEVICE_X4PRO
+#include <atomic>
+#endif
 
 // Display SPI pins (custom pins for XteinkX4, not hardware SPI defaults)
 #define EPD_SCLK 8   // SPI Clock
@@ -43,8 +46,17 @@ class HalGPIO {
   InputManager inputMgr;
 #endif
 
+#if FREEINK_DEVICE_X4PRO
+  std::atomic<bool> lastUsbConnected{false};
+#else
   bool lastUsbConnected = false;
+#endif
   bool usbStateChanged = false;
+#if FREEINK_DEVICE_X4PRO
+  bool sampleProUsb() const;
+  std::atomic<bool> usbSampled{false};
+  unsigned long usbSampleMs = 0;
+#endif
   uint8_t previousCapacitivePageButtons = 0;
   bool capacitivePagePressed = false;
 

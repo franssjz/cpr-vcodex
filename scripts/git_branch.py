@@ -203,7 +203,7 @@ def release_number_from_tag(base_version):
     if not tag:
         return None
 
-    if tag == f"{base_version}-cpr-vcodex" and base_version == "2.1.0":
+    if tag == f"{base_version}-cpr-vcodex" and re.fullmatch(r"2\.\d+\.\d+", base_version):
         return 0, tag
     match = re.fullmatch(rf"{re.escape(base_version)}\.(\d+)-cpr-vcodex", tag)
     if not match:

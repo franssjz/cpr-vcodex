@@ -58,6 +58,12 @@ class HalDisplay {
   // baseline before the next differential update (the tiled grayscale cleanup
   // does). Panels without deferral fall back to a blocking refresh.
   void displayBufferAsync(RefreshMode mode = RefreshMode::FAST_REFRESH);
+#if FREEINK_DEVICE_X4PRO
+  void setReaderRefresh(bool reading) { einkDisplay.setReaderRefresh(reading); }
+  void displayWindow(uint16_t x, uint16_t y, uint16_t w, uint16_t h, bool turnOffScreen) {
+    einkDisplay.displayWindow(x, y, w, h, turnOffScreen);
+  }
+#endif
   // Block until a pending deferred refresh completes (no-op when none is).
   void waitRefreshComplete();
   // True when displayBufferAsync() genuinely overlaps (panel driver defers);

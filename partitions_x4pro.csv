@@ -1,6 +1,6 @@
 # Xteink X4 Pro (ESP32-S3, 16 MB) — mirrors the factory partition table so the
-# build-time size check, `pio run -e x4pro -t upload`, the browser flasher and
-# on-device OTA all agree on the same 0x7E0000-byte app slots.
+# compile-only profile. The app also recognizes a matched 0x640000 pair.
+# Never replace a device partition table as part of an application update.
 # Name,   Type, SubType, Offset,   Size,     Flags
 nvs,      data, nvs,     0x9000,   0x5000,
 otadata,  data, ota,     0xe000,   0x2000,

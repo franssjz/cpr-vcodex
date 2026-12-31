@@ -6,6 +6,9 @@
 // the local header last and break the build.
 #include "HttpDownloader.h"
 #include <FirmwareManifestJsonParser.h>
+#if FREEINK_DEVICE_X4PRO
+#include <HalStorage.h>
+#endif
 #include <Logging.h>
 #include <ReleaseJsonParser.h>
 #include <esp_ota_ops.h>
@@ -21,6 +24,7 @@
 
 #include "FirmwareBoardTag.h"
 #include "FirmwareFlasher.h"
+#include "ProOta.h"
 #include "version.h"
 
 namespace {
@@ -216,6 +220,11 @@ OtaUpdater::OtaUpdaterError OtaUpdater::checkForUpdate() {
   latestVersion = releaseParser.getTagName();
   otaUrl = releaseParser.getFirmwareUrl();
   otaSize = releaseParser.getFirmwareSize();
+#if FREEINK_DEVICE_X4PRO
+  expectedSha256 = releaseParser.getFirmwareDigest();
+  if (expectedSha256.size() != 64 || expectedSha256.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos)
+    return JSON_PARSE_ERROR;
+#endif
   totalSize = otaSize;
   updateAvailable = true;
 
@@ -277,6 +286,89 @@ OtaUpdater::OtaUpdaterError OtaUpdater::installUpdate(ProgressCallback onProgres
     return INTERNAL_UPDATE_ERROR;
   }
 
+#if FREEINK_DEVICE_X4PRO
+  // A locked Pro may have no USB rescue. Do not start an erase until
+  // a complete, verified candidate is available on the card.
+  if (!ProOta::canWrite(updatePartition) || otaSize < 64 * 1024 || firmware_flash::runningPartitionChipId() != 9 ||
+      otaUrl.compare(0, 8, "https://") != 0 || !Storage.ensureDirectoryExists("/.crosspoint")) {
+    return INTERNAL_UPDATE_ERROR;
+  }
+  constexpr const char* path = "/.crosspoint/.x4pro-ota.part";
+  struct Cleanup {
+    const char* path;
+    ~Cleanup() {
+      if (!Storage.remove(path)) LOG_ERR("OTA", "Could not remove staging file");
+    }
+  };
+  HalFile file;
+  if (!Storage.openFileForWrite("OTA", path, file) || !file) return INTERNAL_UPDATE_ERROR;
+  Cleanup cleanup{path};
+
+  // GitHub hashes the entire asset. Keep the ESP trailer separately to
+  // bind the later SD validation to this exact verified download.
+  uint8_t trailer[32]{};
+  mbedtls_sha256_context sha;
+  mbedtls_sha256_init(&sha);
+  if (mbedtls_sha256_starts(&sha, 0) != 0) {
+    mbedtls_sha256_free(&sha);
+    file.close();
+    return INTERNAL_UPDATE_ERROR;
+  }
+  struct Progress {
+    OtaUpdater* updater;
+    ProgressCallback callback;
+    void* ctx;
+    int last = -1;
+    void report(size_t bytes, size_t total) {
+      updater->setProgress(bytes, total);
+      const auto percent = static_cast<int>(bytes * 100 / total);
+      if (percent == last) return;
+      last = percent;
+      notifyProgress(callback, ctx);
+    }
+  } progress{this, onProgress, ctx};
+  size_t received = 0;
+  bool writeOk = true;
+  progress.report(0, otaSize * 2);
+  bool downloaded;
+  {
+    WifiPowerSaveGuard wifiPowerSaveGuard;
+    downloaded = HttpDownloader::fetchUrl(otaUrl, [&](const uint8_t* data, size_t len) {
+      if (len > otaSize - received) {
+        writeOk = false;
+        return false;
+      }
+      const size_t start = std::max(received, otaSize - sizeof(trailer));
+      if (received + len > start)
+        std::memcpy(trailer + (start - (otaSize - sizeof(trailer))), data + (start - received), received + len - start);
+      if (mbedtls_sha256_update(&sha, data, len) != 0 || file.write(data, len) != len) {
+        writeOk = false;
+        return false;
+      }
+      received += len;
+      progress.report(received, otaSize * 2);
+      return true;
+    });
+  }
+  uint8_t digest[32];
+  const bool hashed = mbedtls_sha256_finish(&sha, digest) == 0;
+  mbedtls_sha256_free(&sha);
+  if (!file.close() || !writeOk || !hashed) return INTERNAL_UPDATE_ERROR;
+  if (!downloaded || received != otaSize) return HTTP_ERROR;
+  if (!sha256Matches(expectedSha256, digest)) return INTERNAL_UPDATE_ERROR;
+  const auto result = firmware_flash::flashStagedPro(
+      path, otaSize, trailer,
+      [](size_t written, size_t total, void* arg) { static_cast<Progress*>(arg)->report(total + written, total * 2); },
+      &progress);
+  if (result == firmware_flash::Result::BAD_CHIP || result == firmware_flash::Result::WRONG_BOARD)
+    return WRONG_DEVICE_ERROR;
+  if (result == firmware_flash::Result::OOM) return OOM_ERROR;
+  if (result != firmware_flash::Result::OK) {
+    LOG_ERR("OTA", "Staged install failed: %s", firmware_flash::resultName(result));
+    return INTERNAL_UPDATE_ERROR;
+  }
+  return OK;
+#else
   esp_ota_handle_t otaHandle = 0;
   const size_t beginSize = otaSize > 0 ? otaSize : OTA_SIZE_UNKNOWN;
   esp_err_t otaError = esp_ota_begin(updatePartition, beginSize, &otaHandle);
@@ -383,4 +475,5 @@ OtaUpdater::OtaUpdaterError OtaUpdater::installUpdate(ProgressCallback onProgres
 
   LOG_INF("OTA", "Update completed");
   return OK;
+#endif
 }

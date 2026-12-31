@@ -28,6 +28,22 @@ class FlashPageRegressionTest(unittest.TestCase):
         )
         self.assertIn('let selectedDevice = "x4";', self.html)
 
+    def test_experimental_download_is_separate_and_requires_acknowledgement(self):
+        for page in (self.html, (FLASH_HTML.parent / "index.html").read_text(encoding="utf-8")):
+            self.assertIn('href="./x4pro.html"', page)
+            self.assertIn("High risk of permanent bricking", page)
+            self.assertNotIn("-x4pro.bin", page)
+        pro = (FLASH_HTML.parent / "x4pro.html").read_text(encoding="utf-8")
+        self.assertIn("never been tested on a physical X4 Pro", pro)
+        self.assertIn("Do not install on USB-locked devices", pro)
+        self.assertRegex(pro, r'<a id="download" aria-disabled="true"[^>]*>')
+        self.assertNotRegex(pro, r'<a id="download"[^>]*href=')
+        self.assertIn("if (consent.checked) link.href", pro)
+        self.assertIn('link.removeAttribute("href")', pro)
+        self.assertIn("consent.checked = false", pro)
+        self.assertIn("-EXPERIMENTAL-HIGH-BRICK-RISK-x4pro.bin", pro)
+        self.assertRegex(pro, r"<code>[0-9a-f]{64}</code>")
+
     def test_device_choice_is_not_restored_between_visits(self):
         self.assertNotIn("cprVcodexFlashDevice", self.html)
         self.assertNotRegex(self.html, r"localStorage\.(?:getItem|setItem)\([^)]*Device")

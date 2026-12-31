@@ -1,8 +1,7 @@
 name: Compile Release
 
-# Publishes only the ESP32-C3 firmware shared by X4/X3. X4 Pro distribution is
-# withdrawn pending hardware validation and a recovery path for USB-locked
-# devices; release tags must not create `-x4pro` assets.
+# Only publish C3 automatically. Experimental Pro downloads require a
+# separate manual review and must never be selected by the OTA updater.
 
 on:
   push:
@@ -138,6 +137,8 @@ jobs:
           PY
 
       - name: Publish GitHub Release assets
+        # 2.1.1 is published manually after verifying both downloads and their hashes.
+        if: github.ref_name != '2.1.1-cpr-vcodex'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |

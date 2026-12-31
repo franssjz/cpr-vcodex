@@ -13,9 +13,18 @@
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "network/FirmwareFlasher.h"
+#include "util/ProBoot.h"
 
 void SdFirmwareUpdateActivity::onEnter() {
   Activity::onEnter();
+#if FREEINK_DEVICE_X4PRO
+  if (ProBoot::updatesLocked()) {
+    state = State::FAILED;
+    errorMessage = tr(STR_DISABLED);
+    requestUpdate();
+    return;
+  }
+#endif
   // Build-identity marker — confirms which firmware build owns the SD update flow.
   LOG_INF("FW", "SdFirmwareUpdateActivity build=%s %s recovery=%d", __DATE__, __TIME__, recoveryMode ? 1 : 0);
   state = State::PICKING;
@@ -96,7 +105,11 @@ bool SdFirmwareUpdateActivity::validateFirmware() {
   // trailer) that the shared firmware-flasher applies right before raw-writing otadata. This
   // catches truncated or corrupted .bin files at confirmation time, before the user ever sees
   // the "Updating…" progress bar.
+#if FREEINK_DEVICE_X4PRO && !defined(SIMULATOR)
+  const auto vr = firmware_flash::inspectProFile(firmwarePath.c_str(), partitionLimit, confirmedDigest, firmwareSize);
+#else
   const auto vr = firmware_flash::validateImageFile(firmwarePath.c_str(), partitionLimit);
+#endif
   if (vr != firmware_flash::Result::OK) {
     LOG_ERR("FW", "image validation failed: %s", firmware_flash::resultName(vr));
     if (vr == firmware_flash::Result::TOO_LARGE) {
@@ -166,7 +179,12 @@ void SdFirmwareUpdateActivity::performUpdate() {
   // pre-confirmation pass. The alreadyValidated parameter on the API stays
   // for callers (e.g. an OTA staging path) where the same byte stream was
   // just hashed and there's no removable-media gap.
+#if FREEINK_DEVICE_X4PRO && !defined(SIMULATOR)
+  const auto result =
+      firmware_flash::flashStagedPro(firmwarePath.c_str(), firmwareSize, confirmedDigest, progressCb, this);
+#else
   const auto result = firmware_flash::flashFromSdPath(firmwarePath.c_str(), progressCb, this);
+#endif
   if (result != firmware_flash::Result::OK) {
     LOG_ERR("FW", "flash failed: %s", firmware_flash::resultName(result));
     // BAD_CHIP / WRONG_BOARD here is the TOCTOU re-validation catching a
@@ -213,6 +231,9 @@ void SdFirmwareUpdateActivity::render(RenderLock&&) {
   const auto pageWidth = renderer.getScreenWidth();
   const auto pageHeight = renderer.getScreenHeight();
 
+#if FREEINK_DEVICE_X4PRO
+  const bool progressOnly = state == State::UPDATING && lastRenderedPercent <= 100;
+#endif
   renderer.clearScreen();
 
   const char* headerText = recoveryMode ? tr(STR_RECOVERY_MODE) : tr(STR_SD_FIRMWARE_UPDATE);
@@ -264,5 +285,11 @@ void SdFirmwareUpdateActivity::render(RenderLock&&) {
     }
   }
 
+#if FREEINK_DEVICE_X4PRO
+  if (progressOnly) {
+    renderer.displayProgressWindow(top, top + 4 * (lineHeight + metrics.verticalSpacing) + metrics.progressBarHeight);
+    return;
+  }
+#endif
   renderer.displayBuffer();
 }

@@ -23,6 +23,9 @@ class ReleaseJsonParser {
   const char* getTagName() const;
   const char* getFirmwareUrl() const;
   size_t getFirmwareSize() const;
+#if FREEINK_DEVICE_X4PRO
+  const char* getFirmwareDigest() const { return firmwareDigest; }
+#endif
 
  private:
   enum class Position : uint8_t {
@@ -38,6 +41,7 @@ class ReleaseJsonParser {
     ASSET_NAME,
     ASSET_URL,
     ASSET_SIZE,
+    ASSET_DIGEST,
   };
 
   static void sOnKey(void* ctx, const char* key, size_t len);
@@ -69,5 +73,9 @@ class ReleaseJsonParser {
   char currentAssetUrl[512];
   size_t currentAssetSize;
 
+#if FREEINK_DEVICE_X4PRO
+  char currentDigest[65]{};
+  char firmwareDigest[65]{};
+#endif
   char firmwareAssetName[48];
 };

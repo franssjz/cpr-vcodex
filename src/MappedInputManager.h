@@ -50,7 +50,7 @@ class MappedInputManager {
 #if FREEINK_CAP_TOUCH
   // X4 Pro delays a single power click until its frontlight double-click window
   // expires. The main loop supplies that one-frame event here.
-  void setPowerConfirmClickFrame(const bool clicked) { powerConfirmClickFrame = clicked; }
+  void setPowerClickFrame(const bool clicked) { powerClickFrame = clicked; }
 #endif
   bool wasPressed(Button button) const;
   bool wasReleased(Button button) const;
@@ -162,6 +162,6 @@ class MappedInputManager {
   mutable uint16_t longPressFiredButtons = 0;
   mutable uint16_t suppressedReleaseButtons = 0;
 #if FREEINK_CAP_TOUCH
-  bool powerConfirmClickFrame = false;
+  bool powerClickFrame = false;
 #endif
 };

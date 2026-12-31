@@ -2824,6 +2824,9 @@ void EpubReaderActivity::renderContents(std::shared_ptr<Page> page, const int or
                                         const int orientedMarginRight, const int orientedMarginBottom,
                                         const int orientedMarginLeft) {
   const auto t0 = millis();
+#if FREEINK_DEVICE_X4PRO && !defined(SIMULATOR)
+  const ReaderUtils::ReaderRefreshScope readerRefresh;
+#endif
   const int fontId = SETTINGS.getReaderFontId();
   ImageBlock::clearRenderFailures();
 

@@ -1,4 +1,4 @@
-"""Compare the C3 build overlay with the pinned SDK."""
+"""Compare the C3 build overlay with the pinned SDK and exercise the S3 profile."""
 from pathlib import Path
 import subprocess
 import sys
@@ -26,14 +26,15 @@ XteinkVerdict detectXteinkVerdict(uint8_t* = nullptr, uint8_t* = nullptr);
 X3DisplayVerdict detectX3DisplayController(uint8_t* = nullptr, uint8_t* = nullptr);
 """
     baseline.write_text(original.replace("namespace freeink {", namespace, 1), encoding="utf-8")
-    flags = ["-DFREEINK_DEVICE_X3=1", "-DFREEINK_DEVICE_X4=1"]
-    for display in (False, True):
-        units = [patched]
-        if not display:
-            units.append(baseline)
-        units.append(host / "test_display_probe.cpp" if display else tests / "ProbeTest.cpp")
-        cmd = ["c++", "-std=c++17", "-Wall", "-Wextra", "-Werror", "-ffunction-sections", "-Wl,--gc-sections",
-               *flags, "-I", tests, "-I", host / "stubs", "-I", hardware / "BoardConfig/include",
-               "-I", sdk / "include", *units, "-o", out / "test"]
-        subprocess.run(cmd, check=True)
-        subprocess.run([out / "test"], check=True)
+    for pro in (False, True):
+        flags = ["-DFREEINK_DEVICE_X4PRO=1"] if pro else ["-DFREEINK_DEVICE_X3=1", "-DFREEINK_DEVICE_X4=1"]
+        for display in (False, True):
+            units = [source if pro else patched]
+            if not display and not pro:
+                units.append(baseline)
+            units.append(host / "test_display_probe.cpp" if display else tests / "ProbeTest.cpp")
+            cmd = ["c++", "-std=c++17", "-Wall", "-Wextra", "-Werror", "-ffunction-sections", "-Wl,--gc-sections",
+                   *flags, "-I", tests, "-I", host / "stubs", "-I", hardware / "BoardConfig/include",
+                   "-I", sdk / "include", *units, "-o", out / "test"]
+            subprocess.run(cmd, check=True)
+            subprocess.run([out / "test"], check=True)

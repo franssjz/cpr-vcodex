@@ -422,7 +422,7 @@ bool MappedInputManager::wasPowerConfirmClick() const {
   // Wait out the X4 Pro's frontlight double-click window before treating its
   // first release as Confirm. With the shortcut disabled, and on other touch
   // boards, the release counts directly.
-  if (BoardConfig::isX4Pro() && SETTINGS.doubleClickPwrLight) return powerConfirmClickFrame;
+  if (BoardConfig::isX4Pro() && SETTINGS.doubleClickPwrLight) return powerClickFrame;
   return gpio.wasReleased(HalGPIO::BTN_POWER) && gpio.getPowerButtonHeldTime() <= SETTINGS.getPowerButtonDuration();
 }
 #endif
@@ -438,6 +438,10 @@ bool MappedInputManager::wasPressed(const Button button) const {
 }
 
 bool MappedInputManager::wasReleased(const Button button) const {
+#if FREEINK_CAP_TOUCH
+  // Only dispatch a single click after ruling out the frontlight gesture.
+  if (button == Button::Power && BoardConfig::isX4Pro() && SETTINGS.doubleClickPwrLight) return powerClickFrame;
+#endif
   if (button == Button::Back && suppressBackUntilButtonUp) return false;
   if (button == Button::Confirm && suppressConfirmReleaseUntilButtonUp) {
     // Fork: swallow the Confirm release that ends the press which opened a

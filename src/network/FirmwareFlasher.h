@@ -9,8 +9,9 @@
 // esp_partition_write + ota_boot::switchTo (no Arduino Update class, no
 // esp_image_verify — those reject our patched image on X4 silicon).
 //
-// Used by the SD update activity. Network OTA streams directly to the inactive
-// partition through esp_ota_* in OtaUpdater; it does not stage a file on SD.
+// On X4 Pro the SD path uses the IDF OTA API and verifies the written digest.
+// X4 Pro OTA also uses this path after staging on SD. C3 OTA streams
+// directly to the inactive partition through esp_ota_* in OtaUpdater.
 
 namespace firmware_flash {
 
@@ -48,6 +49,14 @@ using ProgressCb = void (*)(size_t written, size_t total, void* ctx);
 // to false so callers without prior validation (any future entry point) keep
 // the defense-in-depth check.
 Result flashFromSdPath(const char* sdPath, ProgressCb onProgress, void* ctx, bool alreadyValidated = false);
+
+#if FREEINK_DEVICE_X4PRO && !defined(SIMULATOR)
+// Pin the bytes shown for confirmation across a removable-card swap.
+Result inspectProFile(const char* path, size_t limit, uint8_t digest[32], size_t& size);
+// Pin the validated file to the length and image digest observed before installing.
+// The digest covers the ESP application without its 32-byte SHA trailer.
+Result flashStagedPro(const char* path, size_t size, const uint8_t* digest, ProgressCb progress, void* ctx);
+#endif
 
 // Full-image integrity check that mirrors the bootloader's verification:
 // header magic, segment table walk, XOR checksum, and SHA256 trailer (when

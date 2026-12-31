@@ -20,6 +20,15 @@
 
 namespace ReaderUtils {
 
+#if FREEINK_DEVICE_X4PRO && !defined(SIMULATOR)
+struct ReaderRefreshScope {
+  ReaderRefreshScope() { display.setReaderRefresh(true); }
+  ~ReaderRefreshScope() { display.setReaderRefresh(false); }
+  ReaderRefreshScope(const ReaderRefreshScope&) = delete;
+  ReaderRefreshScope& operator=(const ReaderRefreshScope&) = delete;
+};
+#endif
+
 constexpr unsigned long GO_HOME_MS = 1000;
 constexpr unsigned long GO_BACK_OR_HOME_MS = GO_HOME_MS;
 constexpr unsigned long CONFIRM_DOUBLE_CLICK_MS = 300;

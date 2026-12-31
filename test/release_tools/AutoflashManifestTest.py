@@ -9,6 +9,24 @@ class AutoflashManifestTest(unittest.TestCase):
         self.assertGreater(key, firmware_tag_sort_key("1.6.5.7-cpr-vcodex"))
         self.assertLess(key, firmware_tag_sort_key("2.1.0.1-cpr-vcodex"))
 
+    def test_stable_211_follows_210_point_releases(self):
+        key = firmware_tag_sort_key("2.1.1-cpr-vcodex")
+        self.assertGreater(key, firmware_tag_sort_key("2.1.0.1-cpr-vcodex"))
+        self.assertLess(key, firmware_tag_sort_key("2.1.1.1-cpr-vcodex"))
+
+    def test_high_risk_asset_cannot_be_selected_as_the_c3_fallback(self):
+        from scripts.sync_autoflash_firmware import select_firmware_asset, verify_firmware
+        release = {"tag_name": "2.1.1-cpr-vcodex", "assets": [{"name": "X4Pro-HIGH-RISK.bin"}]}
+        with self.assertRaises(RuntimeError):
+            select_firmware_asset(release)
+        image = bytearray(1_000_000)
+        image[0], image[12] = 0xe9, 9
+        with self.assertRaisesRegex(RuntimeError, "non-ESP32-C3"):
+            verify_firmware(C3_TARGET, {}, image)
+        image[12] = 5
+        with self.assertRaisesRegex(RuntimeError, "digest mismatch"):
+            verify_firmware(C3_TARGET, {"digest": "sha256:" + "0"*64}, image)
+
     def test_installed_ota_uses_redirect_free_pages_copy(self):
         tag = "1.6.0.33-cpr-vcodex"
         release_url = f"https://github.com/franssjz/cpr-vcodex/releases/download/{tag}/{tag}.bin"

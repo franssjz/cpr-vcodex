@@ -22,7 +22,7 @@
 
 My goal with this fork was to preserve CrossPoint experience while expanding the firmware around long-term reading engagement and personalization.
 
-Unlike a complete rewrite, CPR-vCodex intentionally stays close to the upstream CrossPoint project and only carries forward additions or upstream changes that are stable and safe enough for daily reading.
+CPR-vCodex stays close to the upstream CrossPoint project. The X4 Pro preview is experimental and carries a high risk of permanent device failure.
 
 Some of the main additions include:
 
@@ -52,17 +52,30 @@ The philosophy of this fork is simple: keep the firmware fast, stable, and focus
 | Item | Value |
 |---|---|
 | Project | `CPR-vCodex` |
-| Device | `Xteink X4` original (ESP32-C3, personally tested); `Xteink X3` UC8253/UC8279d runtime support, with physical validation of this integration pending. **Not for X4 Classic/X4C (ESP32-S3). X4 Pro firmware distribution remains withdrawn.** |
-| Current release (CPR-vCodex) build | [`2.1.0-cpr-vcodex`](https://github.com/franssjz/cpr-vcodex/releases/tag/2.1.0-cpr-vcodex) |
-| Install | [Auto Flash](https://franssjz.github.io/cpr-vcodex/flash.html) · [Download X4/X3 .bin](https://github.com/franssjz/cpr-vcodex/releases/download/2.1.0-cpr-vcodex/2.1.0-cpr-vcodex.bin) |
+| Device | `Xteink X4` original (ESP32-C3, previously tested on hardware) and `Xteink X3` UC8253/UC8279d runtime support, with physical validation of this integration pending. **Not for X4 Classic/X4C (ESP32-S3). The separate X4 Pro build is experimental and may permanently brick the device.** |
+| Current release (CPR-vCodex) build | [`2.1.1-cpr-vcodex`](https://github.com/franssjz/cpr-vcodex/releases/tag/2.1.1-cpr-vcodex) |
+| Install | [Auto Flash](https://franssjz.github.io/cpr-vcodex/flash.html) · [Download X4/X3 .bin](https://github.com/franssjz/cpr-vcodex/releases/download/2.1.1-cpr-vcodex/2.1.1-cpr-vcodex.bin) |
 | Release hardware stack | `freeink-sdk` [`bcc129bd`](https://github.com/Free-Ink/freeink-sdk/commit/bcc129bd35562567bb5c3f837ad6dd6f6f4daf92), with runtime X3/X4 panel detection. |
 | Latest SD font package | [`sd-fonts-m1-b4`](https://github.com/franssjz/cpr-vcodex/releases/tag/sd-fonts-m1-b4) |
 | Changelog | [CHANGELOG.md](./CHANGELOG.md) |
-| Release validation | 993 native tests passed. Simulated sensor responses preserved all 65,536 detection results. The final startup change and X3 OTA/SD installation still need physical testing. |
+| Release validation | 993 native tests passed. Simulated sensor responses preserved all 65,536 detection results. The 2.1.1 simulator checks covered X3, original X4 and three X4 Pro panel profiles. Physical testing of this release is pending. |
 | Upstream work | Selected EPUB, font, storage and sync improvements from [CrossPoint Reader](https://github.com/crosspoint-reader/crosspoint-reader) and [CrossInk](https://github.com/uxjulia/CrossInk). |
-| Firmware targets | One ESP32-C3 binary for the original X4 and X3 with runtime panel detection. |
+| Firmware targets | One ESP32-C3 binary for the original X4 and X3 with runtime panel detection. The experimental X4 Pro BIN is download-only. |
 
-## What's new in 2.1.0
+## What's new in 2.1.1
+
+The original X4 and X3 share the standard ESP32-C3 download above. The separate X4 Pro preview adds boot and recovery checks, reader refresh improvements, USB power detection and fixes for touch, Home and frontlight controls.
+
+> [!CAUTION]
+> **X4 Pro only · High risk of permanent bricking**
+>
+> This experimental ESP32-S3 build has only been tested in simulation. It has never been tested on a physical X4 Pro. A failed installation could leave the device permanently unusable, with no way to recover it. **Do not install it if USB flashing is locked or you cannot confirm a working recovery path.** The application cannot intervene if the factory bootloader fails to start it.
+>
+> If you choose to install it, you accept full responsibility for that decision and any resulting damage or data loss. The maintainer offers no warranty or guarantee of recovery.
+>
+> [Read the risks and access the experimental X4 Pro BIN](https://franssjz.github.io/cpr-vcodex/x4pro.html)
+
+## Reading features introduced in 2.1.0
 
 | Feature | How to use it |
 | --- | --- |
@@ -217,7 +230,7 @@ alternative is to upload the published X3/X4 release BIN using
 and keep the reader powered throughout validation and installation. This path
 does not require USB flashing or removing the microSD card.
 
-Do not substitute an X4 Pro binary. X4 Pro distribution remains withdrawn.
+Never substitute the experimental X4 Pro binary for the X3/X4 image.
 Keep `/.crosspoint` (settings, progress and statistics) intact. A general
 factory reset or downgrade is not the remedy for this transport failure.
 
@@ -240,7 +253,7 @@ Affected users have successfully recovered devices running CPR-vCodex `1.5.0.3` 
 
 ## Web tools
 
-- [Auto Flash](https://franssjz.github.io/cpr-vcodex/flash.html) installs the latest CPR-vCodex firmware on the Xteink X4 and X3 from Chrome or Edge using Web Serial. X4 is always the default. X4 Pro remains visibly marked as withdrawn, but the page cannot select, download, or flash it—even if an obsolete manifest is cached.
+- [Auto Flash](https://franssjz.github.io/cpr-vcodex/flash.html) installs the latest CPR-vCodex firmware on the Xteink X4 and X3 from Chrome or Edge using Web Serial. X4 is always the default. The X4 Pro option stays disabled even with a cached manifest. The experimental download has a separate risk notice.
 - [Reading Stats Editor](https://franssjz.github.io/cpr-vcodex/reading-stats-editor/) edits exported reading stats locally in the browser. No upload, no server.
 - Device web settings treat the KOReader password as write-only: the stored value is never returned to the browser, which only indicates that a password is already configured.
 
@@ -787,7 +800,7 @@ Important artifacts include:
 
 ### Recovering Reading Stats after 1.5.0.1 or 1.5.0.2
 
-Update to `2.1.0-cpr-vcodex` before resetting or deleting any data. In most cases the existing `/.crosspoint/reading_stats.json` will load automatically after the update because the affected releases rejected the file without overwriting it.
+Update to `2.1.1-cpr-vcodex` before resetting or deleting any data. In most cases the existing `/.crosspoint/reading_stats.json` will load automatically after the update because the affected releases rejected the file without overwriting it.
 
 If the displayed totals are still incomplete or incorrect, open `Settings > Apps > Reading Stats > Import Reading Stats` and select the newest suitable dated backup under `/exports/stats_backup_YYYY-MM-DD`. Those weekly backups appear directly in the import list and do not need to be renamed. If the only copy is on a computer, place it on the SD card as exactly `/exports/stats_exported` (without a `.json` extension), then import it. Try older dated backups newest-first if necessary, and preserve a copy of the SD card before cleaning or resetting statistics.
 
@@ -799,8 +812,8 @@ Each packaged dev build now keeps the base firmware line and the local flash ide
 
 Practical values to look at:
 
-- base firmware line: `CPR-vCodex 2.1.0` (CrossPoint develop integration)
-- current release build style: `2.1.0-cpr-vcodex`
+- base firmware line: `CPR-vCodex 2.1.1` (CrossPoint develop integration)
+- current release build style: `2.1.1-cpr-vcodex`
 - packaged artifact style: `artifacts/<version>-cpr-vcodex.bin`
 
 The incremental `.devN` suffix exists specifically to help distinguish newer flashes from older ones on real hardware.
@@ -850,11 +863,7 @@ still pass another environment or job count explicitly:
 ```
 
 > [!WARNING]
-> X4 Pro release binaries are not published. The source retains an internal
-> ESP32-S3 environment for maintainers investigating the hardware, but it is
-> not a supported installation path. Do not give local X4 Pro builds to users,
-> especially owners of CN/USB-locked units, until a tested recovery procedure
-> exists.
+> The X4 Pro build is experimental and tested only in simulation. Installing it may permanently brick the device. PlatformIO upload targets remain disabled. Keep it out of the automatic update and browser flashing paths.
 
 To verify the `gh_release` environment locally without advancing the release
 counter or rewriting this README:
@@ -873,20 +882,19 @@ artifacts/<version>-cpr-vcodex.bin
 
 Versioning rules:
 
-- release builds: `2.1.0-cpr-vcodex.bin`
-- dev builds: `2.1.0.<release>.dev<build>-<sha>-cpr-vcodex.bin`
-- internal maintainer-only X4 Pro builds carry `-x4pro`; these artifacts must
-  not be distributed while the safety withdrawal remains active
+- release builds: `2.1.1-cpr-vcodex.bin`
+- dev builds: `2.1.1.<release>.dev<build>-<sha>-cpr-vcodex.bin`
+- the 2.1.1 X4 Pro preview is a separate manual download with an explicit risk warning
 
 Release publishing:
 
 - before tagging, run:
 
 ```powershell
-python scripts/pre_release_check.py --tag 2.1.0-cpr-vcodex
+python scripts/pre_release_check.py --tag 2.1.1-cpr-vcodex
 ```
 
-- push a stable tag named like `2.1.0-cpr-vcodex`
+- push a stable tag named like `2.1.1-cpr-vcodex`
 - `pre_release_check.py` dry-runs `gh_release`, checks it against the 6,553,600
   byte X4 OTA slot, validates the artifact pair, and rejects any X4 Pro entry
   or stale X4 Pro browser binary
