@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex">
-  <title>X4 Pro | Experimental download | CPR-vCodex 2.1.1</title>
-  <link rel="stylesheet" href="assets/site.css?v=211">
+  <title>X4 Pro | Experimental download | CPR-vCodex 2.1.2</title>
+  <link rel="stylesheet" href="assets/site.css?v=212">
   <style>
     * { box-sizing: border-box }
     body { margin: 0; font: 16px/1.6 system-ui, sans-serif; color: var(--site-text); background: var(--site-header-bg) }
@@ -39,7 +39,7 @@
     </div>
   </header>
   <main>
-    <small>CPR-vCodex 2.1.1 / ESP32-S3</small>
+    <small>CPR-vCodex 2.1.2 / ESP32-S3</small>
     <h1 data-site-i18n="proTitle">X4 Pro only · Experimental firmware</h1>
     <aside class="pro-warning">
       <strong data-site-i18n="x4ProDistributionWarning">X4 Pro · High risk of permanent bricking. Tested only in simulation. Do not install on USB-locked devices.</strong>
@@ -50,15 +50,15 @@
       <span data-site-i18n="proConsent">I understand the risk of permanently disabling my X4 Pro and take responsibility for my decision.</span>
     </label>
     <a id="download" aria-disabled="true" data-site-i18n="proDownload">Download experimental X4 Pro BIN</a>
-    <p><small>SHA-256<br><code>26d42cb2f77be0e8dfd10c4dd28a1d93f9e4087b4886cf20213e560a3eb24b1e</code></small></p>
+    <p><small>SHA-256<br><code>0b0562ceca0fbc5d64e78ffbfb992a46d3dbeed0f380149f8e06f8df5ed626bc</code></small></p>
   </main>
-  <script src="assets/site.js?v=211"></script>
+  <script src="assets/site.js?v=212"></script>
   <script>
     const consent = document.getElementById("consent");
     const link = document.getElementById("download");
     function refreshDownload() {
       link.setAttribute("aria-disabled", String(!consent.checked));
-      if (consent.checked) link.href = "https://github.com/franssjz/cpr-vcodex/releases/download/2.1.1-cpr-vcodex/2.1.1-cpr-vcodex-EXPERIMENTAL-HIGH-BRICK-RISK-x4pro.bin";
+      if (consent.checked) link.href = "https://github.com/franssjz/cpr-vcodex/releases/download/2.1.2-cpr-vcodex/2.1.2-cpr-vcodex-EXPERIMENTAL-HIGH-BRICK-RISK-x4pro.bin";
       else link.removeAttribute("href");
     }
     consent.addEventListener("change", refreshDownload);

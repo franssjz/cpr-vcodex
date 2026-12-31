@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="Flash CPR-vCodex firmware to an Xteink X4 or X3 using a browser-based Web Serial installer.">
   <title>Auto Flash - CPR-vCodex</title>
-  <link rel="stylesheet" href="assets/site.css?v=211">
+  <link rel="stylesheet" href="assets/site.css?v=212">
   <style>
     :root {
       color-scheme: light;
@@ -565,7 +565,7 @@
 
         <div class="version-box">
           <span data-site-i18n="latestPackage">Latest firmware package</span>
-          <strong id="firmware-version">2.1.1-cpr-vcodex</strong>
+          <strong id="firmware-version">2.1.2-cpr-vcodex</strong>
           <dl class="firmware-details">
             <div class="detail-row">
               <dt class="detail-label" data-site-i18n="firmwareSource">Source</dt>
@@ -573,7 +573,7 @@
             </div>
             <div class="detail-row">
               <dt class="detail-label" data-site-i18n="firmwareAsset">Asset</dt>
-              <dd class="detail-value" id="firmware-asset">2.1.1-cpr-vcodex.bin</dd>
+              <dd class="detail-value" id="firmware-asset">2.1.2-cpr-vcodex.bin</dd>
             </div>
             <div class="detail-row">
               <dt class="detail-label" data-site-i18n="firmwareSize">Size</dt>
@@ -607,7 +607,7 @@
         <p class="status" id="status" data-site-i18n="readyStatus">Ready. Clicking Flash will open the browser serial device chooser.</p>
 
         <div class="actions">
-          <a class="button" id="download-link" href="https://github.com/franssjz/cpr-vcodex/releases/download/2.1.1-cpr-vcodex/2.1.1-cpr-vcodex.bin"><span data-site-i18n="downloadBin">Download .bin</span> (X4 / X3)</a>
+          <a class="button" id="download-link" href="https://github.com/franssjz/cpr-vcodex/releases/download/2.1.2-cpr-vcodex/2.1.2-cpr-vcodex.bin"><span data-site-i18n="downloadBin">Download .bin</span> (X4 / X3)</a>
           <a class="button" href="https://xteink.dve.al/" rel="noopener" data-site-i18n="communityFlasher">Community flasher</a>
         </div>
 
@@ -626,7 +626,7 @@ pio run -e gh_release -t upload</code></pre>
     </section>
   </main>
 
-  <script src="assets/site.js?v=211"></script>
+  <script src="assets/site.js?v=212"></script>
   <script type="module">
     import { ESPLoader, Transport } from "https://unpkg.com/esptool-js@0.5.7/bundle.js";
 
@@ -727,33 +727,33 @@ pio run -e gh_release -t upload</code></pre>
       }
     };
     const FALLBACK_RELEASE = {
-      version: "2.1.1-cpr-vcodex",
+      version: "2.1.2-cpr-vcodex",
       firmwareUrl: "firmware/firmware.bin",
       downloadUrl: "https://franssjz.github.io/cpr-vcodex/firmware/firmware.bin",
-      size: 5732592,
-      sha256: "42bbba1f79d8eb87b902fcc6ddd877b46369c63e359c0d65d884648be28fddcd",
+      size: 5740112,
+      sha256: "57bcb7daab6fba06fe85a86c7a90a13856253f5b46a035861b79410796b6fa1f",
       source: {
         type: "github-release",
         repo: "franssjz/cpr-vcodex",
-        tag: "2.1.1-cpr-vcodex",
-        asset: "2.1.1-cpr-vcodex.bin"
+        tag: "2.1.2-cpr-vcodex",
+        asset: "2.1.2-cpr-vcodex.bin"
       },
       devices: {
         x4: {
           chipFamily: "ESP32-C3",
           path: "firmware/firmware.bin",
-          asset: "2.1.1-cpr-vcodex.bin",
-          downloadUrl: "https://github.com/franssjz/cpr-vcodex/releases/download/2.1.1-cpr-vcodex/2.1.1-cpr-vcodex.bin",
-          size: 5732592,
-          sha256: "42bbba1f79d8eb87b902fcc6ddd877b46369c63e359c0d65d884648be28fddcd"
+          asset: "2.1.2-cpr-vcodex.bin",
+          downloadUrl: "https://github.com/franssjz/cpr-vcodex/releases/download/2.1.2-cpr-vcodex/2.1.2-cpr-vcodex.bin",
+          size: 5740112,
+          sha256: "57bcb7daab6fba06fe85a86c7a90a13856253f5b46a035861b79410796b6fa1f"
         },
         x3: {
           chipFamily: "ESP32-C3",
           path: "firmware/firmware.bin",
-          asset: "2.1.1-cpr-vcodex.bin",
-          downloadUrl: "https://github.com/franssjz/cpr-vcodex/releases/download/2.1.1-cpr-vcodex/2.1.1-cpr-vcodex.bin",
-          size: 5732592,
-          sha256: "42bbba1f79d8eb87b902fcc6ddd877b46369c63e359c0d65d884648be28fddcd"
+          asset: "2.1.2-cpr-vcodex.bin",
+          downloadUrl: "https://github.com/franssjz/cpr-vcodex/releases/download/2.1.2-cpr-vcodex/2.1.2-cpr-vcodex.bin",
+          size: 5740112,
+          sha256: "57bcb7daab6fba06fe85a86c7a90a13856253f5b46a035861b79410796b6fa1f"
         }
       }
     };
